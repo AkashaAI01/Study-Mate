@@ -1,4 +1,5 @@
 import logging
+
 from fastapi import FastAPI
 
 from backend.config import settings

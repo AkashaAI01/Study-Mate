@@ -1,0 +1,124 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import { jidNormalizedUser } from "@whiskeysockets/baileys";
+
+export class ActionError extends Error {
+  constructor(status, code, detail) {
+    super(detail || code);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const GROUP_RE = /^[0-9]+(-[0-9]+)?@g\.us$/;
+const USER_RE = /^[0-9]+(:[0-9]+)?@(s\.whatsapp\.net|lid)$/;
+const MAX_TEXT_CHARS = 4000;
+const MAX_CAPTION_CHARS = 1000;
+
+function requireGroup(chatId) {
+  if (typeof chatId !== "string" || !GROUP_RE.test(chatId)) {
+    throw new ActionError(400, "bad_request", "chat_id must be a group ID ending in @g.us");
+  }
+  return chatId;
+}
+
+function requireChat(chatId) {
+  const ok = typeof chatId === "string" && (GROUP_RE.test(chatId) || USER_RE.test(chatId));
+  if (!ok) throw new ActionError(400, "bad_request", "chat_id is not a valid WhatsApp chat ID");
+  return chatId;
+}
+
+function requireUser(id, name) {
+  if (typeof id !== "string" || !USER_RE.test(id)) {
+    throw new ActionError(400, "bad_request", `${name} is not a valid WhatsApp user ID`);
+  }
+  return id;
+}
+
+export async function sendText(sock, { chat_id, text }) {
+  requireChat(chat_id);
+  if (typeof text !== "string" || !text.trim()) throw new ActionError(400, "bad_request", "text is required");
+  if (text.length > MAX_TEXT_CHARS) throw new ActionError(400, "bad_request", `text is longer than ${MAX_TEXT_CHARS} characters`);
+  const sent = await sock.sendMessage(chat_id, { text });
+  return { message_id: sent?.key?.id ?? null };
+}
+
+export async function sendDocument(sock, { chat_id, file_path, file_name, caption }, { filesDir, maxBytes }) {
+  requireChat(chat_id);
+  if (typeof file_path !== "string" || !file_path) throw new ActionError(400, "bad_request", "file_path is required");
+  if (caption !== undefined && (typeof caption !== "string" || caption.length > MAX_CAPTION_CHARS)) {
+    throw new ActionError(400, "bad_request", "caption must be a short string");
+  }
+
+  const resolved = path.resolve(file_path);
+  const relative = path.relative(filesDir, resolved);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new ActionError(403, "forbidden_path", "file must be inside storage/uploads");
+  }
+  if (path.extname(resolved).toLowerCase() !== ".pdf") {
+    throw new ActionError(400, "bad_request", "only .pdf files can be sent");
+  }
+
+  let stat;
+  try {
+    stat = await fs.stat(resolved);
+  } catch {
+    throw new ActionError(404, "file_not_found", "file does not exist");
+  }
+  if (!stat.isFile()) throw new ActionError(400, "bad_request", "file_path is not a file");
+  if (stat.size > maxBytes) throw new ActionError(413, "file_too_large", `file is larger than ${maxBytes} bytes`);
+
+  const sent = await sock.sendMessage(chat_id, {
+    document: await fs.readFile(resolved),
+    mimetype: "application/pdf",
+    fileName: file_name || path.basename(resolved),
+    caption,
+  });
+  return { message_id: sent?.key?.id ?? null };
+}
+
+export async function deleteMessage(sock, { chat_id, message_id, participant, from_me }) {
+  requireChat(chat_id);
+  if (typeof message_id !== "string" || !message_id) throw new ActionError(400, "bad_request", "message_id is required");
+  const key = { remoteJid: chat_id, id: message_id, fromMe: from_me === true };
+  if (participant) {
+    requireUser(participant, "participant");
+    if (chat_id.endsWith("@g.us")) key.participant = participant;
+  }
+  await sock.sendMessage(chat_id, { delete: key });
+  // "accepted" only means WhatsApp took the request; confirm by looking in the chat.
+  return { accepted: true };
+}
+
+export async function removeMember(sock, { chat_id, member_id }) {
+  requireGroup(chat_id);
+  requireUser(member_id, "member_id");
+  const results = await sock.groupParticipantsUpdate(chat_id, [member_id], "remove");
+  return { results: (results ?? []).map((r) => ({ status: r.status, jid: r.jid ?? null })) };
+}
+
+export async function getGroupInfo(sock, { chat_id }) {
+  requireGroup(chat_id);
+  const meta = await sock.groupMetadata(chat_id);
+  const normalize = (value) => (value ? jidNormalizedUser(value) : null);
+  const botIds = new Set([sock.user?.id, sock.user?.lid].map(normalize).filter(Boolean));
+  const people = meta.participants ?? [];
+  const botIsAdmin = people.some(
+    (p) => Boolean(p.admin) && [p.id, p.lid, p.phoneNumber].map(normalize).some((v) => v && botIds.has(v)),
+  );
+  return {
+    chat_id: meta.id,
+    subject: meta.subject,
+    size: people.length,
+    announce: Boolean(meta.announce),
+    addressing_mode: meta.addressingMode ?? null,
+    bot_is_admin: botIsAdmin,
+    participants: people.map((p) => ({
+      id: p.id,
+      lid: p.lid ?? null,
+      phone_number: p.phoneNumber ?? null,
+      admin: p.admin ?? null,
+    })),
+  };
+}

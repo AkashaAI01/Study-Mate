@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     bot_number: str = ""
     adapter_shared_secret: SecretStr = SecretStr("")
     master_owner_id: str = ""
+    adapter_port: int = 3001
+    adapter_allow: str = "send_text,send_document"
 
     model_config = SettingsConfigDict(env_file=".env")
 

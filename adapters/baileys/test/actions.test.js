@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+
+import {
+  ActionError,
+  deleteMessage,
+  getGroupInfo,
+  removeMember,
+  sendDocument,
+  sendText,
+} from "../src/actions.js";
+
+const GROUP = "120363000000000000@g.us";
+const MEMBER = "111222333444555@lid";
+
+function fakeSock(overrides = {}) {
+  const calls = [];
+  return {
+    calls,
+    user: { id: "923496447225:7@s.whatsapp.net", lid: "777888999@lid" },
+    sendMessage: async (jid, content) => {
+      calls.push({ jid, content });
+      return { key: { id: "SENT1" } };
+    },
+    groupParticipantsUpdate: async (jid, members, action) => {
+      calls.push({ jid, members, action });
+      return [{ status: "200", jid: members[0] }];
+    },
+    groupMetadata: async () => ({
+      id: GROUP,
+      subject: "Test group",
+      announce: false,
+      addressingMode: "lid",
+      participants: [
+        { id: "777888999@lid", lid: "777888999@lid", phoneNumber: "923496447225@s.whatsapp.net", admin: "admin" },
+        { id: MEMBER, lid: MEMBER, admin: null },
+      ],
+    }),
+    ...overrides,
+  };
+}
+
+async function rejects(promise, status, code) {
+  await assert.rejects(promise, (err) => err instanceof ActionError && err.status === status && err.code === code);
+}
+
+test("sendText sends and returns the message id", async () => {
+  const sock = fakeSock();
+  assert.deepEqual(await sendText(sock, { chat_id: GROUP, text: "hi" }), { message_id: "SENT1" });
+  assert.deepEqual(sock.calls[0], { jid: GROUP, content: { text: "hi" } });
+});
+
+test("sendText rejects bad chat ids, empty and oversized text", async () => {
+  const sock = fakeSock();
+  await rejects(sendText(sock, { chat_id: "nope", text: "hi" }), 400, "bad_request");
+  await rejects(sendText(sock, { chat_id: GROUP, text: "  " }), 400, "bad_request");
+  await rejects(sendText(sock, { chat_id: GROUP, text: "x".repeat(4001) }), 400, "bad_request");
+  assert.equal(sock.calls.length, 0);
+});
+
+test("sendDocument only reads PDFs inside the allowed folder", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ak-"));
+  await fs.writeFile(path.join(dir, "notes.pdf"), "%PDF-1.4 test");
+  await fs.writeFile(path.join(dir, "notes.txt"), "text");
+  const opts = { filesDir: dir, maxBytes: 100 };
+  const sock = fakeSock();
+
+  const ok = await sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "notes.pdf") }, opts);
+  assert.equal(ok.message_id, "SENT1");
+  assert.equal(sock.calls[0].content.mimetype, "application/pdf");
+  assert.equal(sock.calls[0].content.fileName, "notes.pdf");
+
+  await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "..", "secret.pdf") }, opts), 403, "forbidden_path");
+  await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "notes.txt") }, opts), 400, "bad_request");
+  await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "missing.pdf") }, opts), 404, "file_not_found");
+  await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "notes.pdf") }, { filesDir: dir, maxBytes: 3 }), 413, "file_too_large");
+});
+
+test("deleteMessage builds the right key", async () => {
+  const sock = fakeSock();
+  await deleteMessage(sock, { chat_id: GROUP, message_id: "M1", participant: MEMBER });
+  assert.deepEqual(sock.calls[0].content.delete, { remoteJid: GROUP, id: "M1", fromMe: false, participant: MEMBER });
+  await deleteMessage(sock, { chat_id: GROUP, message_id: "M2", from_me: true });
+  assert.deepEqual(sock.calls[1].content.delete, { remoteJid: GROUP, id: "M2", fromMe: true });
+  await rejects(deleteMessage(sock, { chat_id: GROUP }), 400, "bad_request");
+});
+
+test("removeMember needs a group and a valid member id", async () => {
+  const sock = fakeSock();
+  const result = await removeMember(sock, { chat_id: GROUP, member_id: MEMBER });
+  assert.deepEqual(result, { results: [{ status: "200", jid: MEMBER }] });
+  assert.equal(sock.calls[0].action, "remove");
+  await rejects(removeMember(sock, { chat_id: "923001234567@s.whatsapp.net", member_id: MEMBER }), 400, "bad_request");
+  await rejects(removeMember(sock, { chat_id: GROUP, member_id: "bad" }), 400, "bad_request");
+});
+
+test("getGroupInfo detects that the bot is admin even when IDs differ in form", async () => {
+  const info = await getGroupInfo(fakeSock(), { chat_id: GROUP });
+  assert.equal(info.bot_is_admin, true);
+  assert.equal(info.size, 2);
+  assert.equal(info.participants[1].admin, null);
+});
+
+test("getGroupInfo reports bot_is_admin false when the bot is a plain member", async () => {
+  const sock = fakeSock({
+    groupMetadata: async () => ({
+      id: GROUP,
+      subject: "x",
+      participants: [{ id: "777888999@lid", lid: "777888999@lid", admin: null }],
+    }),
+  });
+  assert.equal((await getGroupInfo(sock, { chat_id: GROUP })).bot_is_admin, false);
+});

@@ -64,3 +64,18 @@ def test_bad_body_with_valid_secret_is_422(monkeypatch):
         "/webhook/adapter/event", json={"junk": 1}, headers={"X-Adapter-Secret": SECRET}
     )
     assert response.status_code == 422
+
+def test_member_joined_event_is_accepted(monkeypatch):
+    set_secret(monkeypatch)
+    event = {
+        "event_type": "member_joined",
+        "chat_id": "120363000000000000@g.us",
+        "is_group": True,
+        "actor_id": "923009999999@s.whatsapp.net",
+        "action": "add",
+        "participants": ["923001111111@s.whatsapp.net"],
+    }
+    response = client.post(
+        "/webhook/adapter/event", json=event, headers={"X-Adapter-Secret": SECRET}
+    )
+    assert response.status_code == 200 

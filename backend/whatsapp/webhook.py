@@ -21,6 +21,9 @@ class AdapterEvent(BaseModel):
     provider_message_id: str | None = None
     sender_id: str | None = None
     text: str | None = None
+    actor_id: str | None = None
+    action: str | None = None
+    participants: list[str] = []
 
 
 def mask_id(value: str | None) -> str:
@@ -46,11 +49,13 @@ def verify_adapter_secret(x_adapter_secret: str | None = Header(default=None)) -
 def receive_adapter_event(event: AdapterEvent):
     # Log metadata only: never the full message text or the full phone number.
     logger.info(
-        "adapter event: type=%s group=%s chat=%s sender=%s has_text=%s",
-        event.event_type,
-        event.is_group,
-        mask_id(event.chat_id),
-        mask_id(event.sender_id),
-        bool(event.text),
-    )
-    return {"status": "received"}
+    "adapter event: type=%s group=%s chat=%s sender=%s has_text=%s participants=%d",
+    event.event_type,
+    event.is_group,
+    mask_id(event.chat_id),
+    mask_id(event.sender_id),
+    bool(event.text),
+    len(event.participants),
+)
+        
+    return {"status": "received"} 
