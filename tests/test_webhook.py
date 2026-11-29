@@ -65,6 +65,7 @@ def test_bad_body_with_valid_secret_is_422(monkeypatch):
     )
     assert response.status_code == 422
 
+
 def test_member_joined_event_is_accepted(monkeypatch):
     set_secret(monkeypatch)
     event = {
@@ -78,4 +79,4 @@ def test_member_joined_event_is_accepted(monkeypatch):
     response = client.post(
         "/webhook/adapter/event", json=event, headers={"X-Adapter-Secret": SECRET}
     )
-    assert response.status_code == 200 
+    assert response.status_code == 200

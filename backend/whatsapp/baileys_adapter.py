@@ -1,0 +1,72 @@
+import time
+
+import httpx
+
+from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
+
+BOT_IDS_CACHE_SECONDS = 60
+
+
+class BaileysAdapter(WhatsAppAdapter):
+    """Talks to the Node adapter's local action API (adapters/baileys)."""
+
+    def __init__(self, base_url: str, secret: str, timeout: float = 30):
+        self._base_url = base_url.rstrip("/")
+        self._headers = {"X-Adapter-Secret": secret}
+        self._timeout = timeout
+        self._bot_ids: list[str] = []
+        self._bot_ids_at = 0.0
+
+    def _request(self, method: str, path: str, body: dict | None = None) -> dict:
+        try:
+            response = httpx.request(
+                method,
+                self._base_url + path,
+                headers=self._headers,
+                json=body,
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as err:
+            raise AdapterError(
+                f"cannot reach the adapter ({type(err).__name__})"
+            ) from err
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if response.status_code != 200:
+            raise AdapterError(
+                f"adapter said {response.status_code}: {data.get('error', 'unknown')}"
+            )
+        return data
+
+    def send_text(
+        self, chat_id: str, text: str, mentions: list[str] | None = None
+    ) -> str | None:
+        body: dict = {"chat_id": chat_id, "text": text}
+        if mentions:
+            body["mentions"] = mentions
+        return self._request("POST", "/action/send_text", body).get("message_id")
+
+    def delete_message(
+        self, chat_id: str, message_id: str, participant: str | None = None
+    ) -> None:
+        body: dict = {"chat_id": chat_id, "message_id": message_id}
+        if participant:
+            body["participant"] = participant
+        self._request("POST", "/action/delete", body)
+
+    def group_info(self, chat_id: str) -> dict:
+        return self._request("POST", "/action/group_info", {"chat_id": chat_id})
+
+    def bot_ids(self) -> list[str]:
+        """The bot's IDs, cached for a minute so we do not ask on every message."""
+        if (
+            self._bot_ids
+            and time.monotonic() - self._bot_ids_at < BOT_IDS_CACHE_SECONDS
+        ):
+            return self._bot_ids
+        ids = self._request("GET", "/state").get("bot_ids", [])
+        if ids:
+            self._bot_ids, self._bot_ids_at = ids, time.monotonic()
+        return ids

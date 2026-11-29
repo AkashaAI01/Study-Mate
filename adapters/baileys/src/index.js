@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
+  jidNormalizedUser,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
 import P from "pino";
@@ -59,6 +60,8 @@ const server = createServer({
   secret: SECRET,
   allow: ALLOW,
   getSock: () => (connected ? currentSock : null),
+  getBotIds: () =>
+    [currentSock?.user?.id, currentSock?.user?.lid].filter(Boolean).map((id) => jidNormalizedUser(id)),
   recent,
   filesDir: FILES_DIR,
   maxFileBytes: MAX_FILE_BYTES,

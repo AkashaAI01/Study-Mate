@@ -1,36 +1,31 @@
 import hmac
 import logging
+from functools import lru_cache
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 
 from backend.config import settings
+from backend.core.logging import mask_id
+from backend.database import SessionLocal
+from backend.whatsapp.baileys_adapter import BaileysAdapter
+from backend.whatsapp.events import IncomingEvent
+from backend.whatsapp.message_router import MessageRouter, build_router
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/webhook", tags=["webhook"])
 
 
-class AdapterEvent(BaseModel):
-    """A temporary event shape for Day 6. Day 10 replaces it with the
-    full normalized message structure."""
-
-    event_type: str
-    chat_id: str
-    is_group: bool = False
-    provider_message_id: str | None = None
-    sender_id: str | None = None
-    text: str | None = None
-    actor_id: str | None = None
-    action: str | None = None
-    participants: list[str] = []
-
-
-def mask_id(value: str | None) -> str:
-    """Hide a WhatsApp ID or phone number so only the last 4 digits remain."""
-    if not value:
-        return "unknown"
-    return "***" + value.split("@")[0][-4:]
+@lru_cache
+def get_message_router() -> MessageRouter:
+    """One shared router, so rate-limit counters survive between requests.
+    Tests replace this with a router that uses the FakeAdapter."""
+    adapter = BaileysAdapter(
+        base_url=f"http://127.0.0.1:{settings.adapter_port}",
+        secret=settings.adapter_shared_secret.get_secret_value(),
+    )
+    return build_router(adapter, settings, SessionLocal)
 
 
 def verify_adapter_secret(x_adapter_secret: str | None = Header(default=None)) -> None:
@@ -46,16 +41,21 @@ def verify_adapter_secret(x_adapter_secret: str | None = Header(default=None)) -
 
 
 @router.post("/adapter/event", dependencies=[Depends(verify_adapter_secret)])
-def receive_adapter_event(event: AdapterEvent):
+def receive_adapter_event(
+    event: IncomingEvent,
+    background: BackgroundTasks,
+    message_router: Annotated[MessageRouter, Depends(get_message_router)],
+):
     # Log metadata only: never the full message text or the full phone number.
     logger.info(
-    "adapter event: type=%s group=%s chat=%s sender=%s has_text=%s participants=%d",
-    event.event_type,
-    event.is_group,
-    mask_id(event.chat_id),
-    mask_id(event.sender_id),
-    bool(event.text),
-    len(event.participants),
-)
-        
-    return {"status": "received"} 
+        "adapter event: type=%s group=%s chat=%s sender=%s has_text=%s participants=%d",
+        event.event_type,
+        event.is_group,
+        mask_id(event.chat_id),
+        mask_id(event.sender_id),
+        bool(event.text),
+        len(event.participants),
+    )
+    # Answer WhatsApp's adapter immediately; the slow work happens afterwards.
+    background.add_task(message_router.handle_event, event)
+    return {"status": "received"}

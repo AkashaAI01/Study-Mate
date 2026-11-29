@@ -1,0 +1,84 @@
+import httpx
+import pytest
+
+from backend.whatsapp.adapter import AdapterError
+from backend.whatsapp.baileys_adapter import BaileysAdapter
+
+
+class FakeHttp:
+    """Stands in for httpx.request and records what the adapter asked for."""
+
+    def __init__(self, status=200, body=None):
+        self.calls = []
+        self.status = status
+        self.body = body if body is not None else {"ok": True}
+
+    def __call__(self, method, url, headers=None, json=None, timeout=None):
+        self.calls.append((method, url, headers, json))
+        return httpx.Response(self.status, json=self.body)
+
+
+def make(monkeypatch, **kwargs):
+    fake = FakeHttp(**kwargs)
+    monkeypatch.setattr(httpx, "request", fake)
+    return BaileysAdapter("http://127.0.0.1:3001/", "s3cret"), fake
+
+
+def test_it_can_be_created():
+    # Catches a missing method: abstract classes refuse to be instantiated.
+    assert BaileysAdapter("http://x", "s")
+
+
+def test_send_text_with_mentions(monkeypatch):
+    adapter, fake = make(monkeypatch, body={"ok": True, "message_id": "M1"})
+    assert adapter.send_text("1@g.us", "hi", ["2@lid"]) == "M1"
+    method, url, headers, body = fake.calls[0]
+    assert (method, url) == ("POST", "http://127.0.0.1:3001/action/send_text")
+    assert headers == {"X-Adapter-Secret": "s3cret"}
+    assert body == {"chat_id": "1@g.us", "text": "hi", "mentions": ["2@lid"]}
+
+
+def test_send_text_without_mentions_leaves_the_field_out(monkeypatch):
+    adapter, fake = make(monkeypatch)
+    adapter.send_text("1@g.us", "hi")
+    assert "mentions" not in fake.calls[0][3]
+
+
+def test_delete_message_sends_the_participant(monkeypatch):
+    adapter, fake = make(monkeypatch)
+    adapter.delete_message("1@g.us", "ABC", "2@lid")
+    assert fake.calls[0][1].endswith("/action/delete")
+    assert fake.calls[0][3] == {
+        "chat_id": "1@g.us",
+        "message_id": "ABC",
+        "participant": "2@lid",
+    }
+
+
+def test_group_info_returns_the_adapters_answer(monkeypatch):
+    adapter, _fake = make(
+        monkeypatch, body={"ok": True, "bot_is_admin": True, "participants": []}
+    )
+    assert adapter.group_info("1@g.us")["bot_is_admin"] is True
+
+
+def test_errors_become_adapter_errors(monkeypatch):
+    adapter, _ = make(
+        monkeypatch, status=403, body={"ok": False, "error": "action_disabled"}
+    )
+    with pytest.raises(AdapterError, match="action_disabled"):
+        adapter.delete_message("1@g.us", "ABC")
+
+    def unreachable(*args, **kwargs):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(httpx, "request", unreachable)
+    with pytest.raises(AdapterError, match="cannot reach"):
+        adapter.send_text("1@g.us", "hi")
+
+
+def test_bot_ids_are_cached(monkeypatch):
+    adapter, fake = make(monkeypatch, body={"bot_ids": ["1@s.whatsapp.net", "2@lid"]})
+    assert adapter.bot_ids() == ["1@s.whatsapp.net", "2@lid"]
+    adapter.bot_ids()
+    assert len(fake.calls) == 1

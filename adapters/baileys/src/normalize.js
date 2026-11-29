@@ -14,6 +14,26 @@ function getContextInfo(content) {
   return null;
 }
 
+const GROUP_STATUS_KEYS = [
+  "groupStatusMentionMessage",
+  "groupStatusMessage",
+  "groupStatusMessageV2",
+  "statusMentionMessage",
+];
+
+/** What kind of message is this? Used by the backend for sticker and status rules. */
+export function detectMessageType(content) {
+  if (GROUP_STATUS_KEYS.some((key) => content[key])) return "group_status";
+  if (content.stickerMessage) return "sticker";
+  if (content.videoMessage?.gifPlayback) return "gif";
+  if (content.imageMessage) return "image";
+  if (content.videoMessage) return "video";
+  if (content.audioMessage) return "audio";
+  if (content.documentMessage) return "document";
+  if (content.conversation !== undefined || content.extendedTextMessage) return "text";
+  return "other";
+}
+
 function toSeconds(ts) {
   if (ts === null || ts === undefined) return null;
   const value = typeof ts === "object" && typeof ts.toNumber === "function" ? ts.toNumber() : Number(ts);
@@ -67,6 +87,7 @@ export function normalizeMessage(msg) {
     sender_id: senderId,
     sender_alt_id: senderAltId,
     raw_participant: key.participant ?? null, // needed later to delete a member's message
+    message_type: detectMessageType(content),
     text: text || null,
     mentioned_ids: context?.mentionedJid ?? [],
     quoted_sender_id: context?.participant ?? null,

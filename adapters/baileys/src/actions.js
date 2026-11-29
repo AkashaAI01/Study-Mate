@@ -36,11 +36,20 @@ function requireUser(id, name) {
   return id;
 }
 
-export async function sendText(sock, { chat_id, text }) {
+const MAX_MENTIONS = 20;
+
+export async function sendText(sock, { chat_id, text, mentions }) {
   requireChat(chat_id);
   if (typeof text !== "string" || !text.trim()) throw new ActionError(400, "bad_request", "text is required");
   if (text.length > MAX_TEXT_CHARS) throw new ActionError(400, "bad_request", `text is longer than ${MAX_TEXT_CHARS} characters`);
-  const sent = await sock.sendMessage(chat_id, { text });
+  const content = { text };
+  if (mentions !== undefined) {
+    if (!Array.isArray(mentions) || mentions.length > MAX_MENTIONS) {
+      throw new ActionError(400, "bad_request", `mentions must be a list of at most ${MAX_MENTIONS} IDs`);
+    }
+    content.mentions = mentions.map((id) => requireUser(id, "mention"));
+  }
+  const sent = await sock.sendMessage(chat_id, content);
   return { message_id: sent?.key?.id ?? null };
 }
 

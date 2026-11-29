@@ -53,7 +53,7 @@ async function readJson(req) {
  * needs the shared secret, and every action except group_info must be
  * switched on in ADAPTER_ALLOW (deny by default).
  */
-export function createServer({ secret, allow, getSock, recent, filesDir, maxFileBytes }) {
+export function createServer({ secret, allow, getSock, getBotIds = () => [], recent, filesDir, maxFileBytes }) {
   const allowed = new Set(allow);
   const handlers = {
     send_text: (sock, body) => sendText(sock, body),
@@ -71,7 +71,7 @@ export function createServer({ secret, allow, getSock, recent, filesDir, maxFile
       const { pathname } = new URL(req.url, "http://localhost");
 
       if (req.method === "GET" && pathname === "/state") {
-        return reply(res, 200, { connected: Boolean(getSock()), allow: [...allowed] });
+        return reply(res, 200, { connected: Boolean(getSock()), allow: [...allowed], bot_ids: getBotIds() });
       }
       if (req.method === "GET" && pathname === "/recent") {
         return reply(res, 200, { items: recent.list() });

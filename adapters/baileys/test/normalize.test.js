@@ -109,3 +109,14 @@ test("leave maps to member_left and unknown actions are ignored", () => {
   assert.equal(normalizeParticipantsUpdate({ id: GROUP, action: "remove", participants: [] }).event_type, "member_left");
   assert.equal(normalizeParticipantsUpdate({ id: GROUP, action: "modify", participants: [] }), null);
 });
+
+import { detectMessageType } from "../src/normalize.js";
+
+test("message types: sticker, gif, text, media and group status", () => {
+  assert.equal(normalizeMessage(groupMsg({ message: { stickerMessage: {} } })).message_type, "sticker");
+  assert.equal(normalizeMessage(groupMsg({ message: { videoMessage: { gifPlayback: true } } })).message_type, "gif");
+  assert.equal(normalizeMessage(groupMsg({ message: { videoMessage: {} } })).message_type, "video");
+  assert.equal(normalizeMessage(groupMsg()).message_type, "text");
+  assert.equal(detectMessageType({ groupStatusMentionMessage: {} }), "group_status");
+  assert.equal(detectMessageType({ somethingNew: {} }), "other");
+});

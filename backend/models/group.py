@@ -1,0 +1,48 @@
+from datetime import UTC, datetime
+
+from sqlalchemy import Boolean, DateTime, Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from backend.database import Base
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class GroupSetting(Base):
+    """Per-group switches. Everything is OFF until a group admin turns it on."""
+
+    __tablename__ = "group_settings"
+
+    group_id: Mapped[str] = mapped_column(String, primary_key=True)
+    bot_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    sticker_protection: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_now, onupdate=_now
+    )
+
+
+class GroupWarning(Base):
+    """How many warnings a member has in one group, per kind (for example sticker)."""
+
+    __tablename__ = "group_warnings"
+
+    group_id: Mapped[str] = mapped_column(String, primary_key=True)
+    user_id: Mapped[str] = mapped_column(String, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class AuditLog(Base):
+    """A record of every sensitive thing AK did or refused to do."""
+
+    __tablename__ = "audit_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    group_id: Mapped[str] = mapped_column(String)
+    actor: Mapped[str] = mapped_column(String)
+    action: Mapped[str] = mapped_column(String)
+    target: Mapped[str] = mapped_column(String, default="")
+    outcome: Mapped[str] = mapped_column(String, default="ok")

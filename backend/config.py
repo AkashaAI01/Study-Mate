@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     master_owner_id: str = ""
     adapter_port: int = 3001
     adapter_allow: str = "send_text,send_document"
+    database_url: str = "sqlite:///storage/study_mate.db"
 
     model_config = SettingsConfigDict(env_file=".env")
 

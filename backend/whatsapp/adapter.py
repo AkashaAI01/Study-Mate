@@ -1,0 +1,33 @@
+from abc import ABC, abstractmethod
+
+
+class AdapterError(Exception):
+    """The adapter could not do what the backend asked."""
+
+
+class WhatsAppAdapter(ABC):
+    """What the backend needs from any WhatsApp channel.
+
+    The Baileys adapter, the FakeAdapter used in tests, and any future
+    channel (official Cloud API, Telegram) all implement this.
+    """
+
+    @abstractmethod
+    def send_text(
+        self, chat_id: str, text: str, mentions: list[str] | None = None
+    ) -> str | None:
+        """Send a text message (optionally mentioning people); return its message ID if known."""
+
+    @abstractmethod
+    def delete_message(
+        self, chat_id: str, message_id: str, participant: str | None = None
+    ) -> None:
+        """Delete a message from a chat (needs the bot to be a group admin)."""
+
+    @abstractmethod
+    def group_info(self, chat_id: str) -> dict:
+        """Group name, member list with admin flags, and whether the bot is an admin."""
+
+    @abstractmethod
+    def bot_ids(self) -> list[str]:
+        """The bot's own WhatsApp IDs (phone-number form and LID form)."""

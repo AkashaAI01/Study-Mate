@@ -114,3 +114,11 @@ test("getGroupInfo reports bot_is_admin false when the bot is a plain member", a
   });
   assert.equal((await getGroupInfo(sock, { chat_id: GROUP })).bot_is_admin, false);
 });
+
+test("sendText passes valid mentions and rejects bad ones", async () => {
+  const sock = fakeSock();
+  await sendText(sock, { chat_id: GROUP, text: "@x warning", mentions: [MEMBER] });
+  assert.deepEqual(sock.calls[0].content, { text: "@x warning", mentions: [MEMBER] });
+  await rejects(sendText(sock, { chat_id: GROUP, text: "hi", mentions: ["nope"] }), 400, "bad_request");
+  await rejects(sendText(sock, { chat_id: GROUP, text: "hi", mentions: "x" }), 400, "bad_request");
+});

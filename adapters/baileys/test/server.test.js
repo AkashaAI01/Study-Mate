@@ -19,6 +19,7 @@ async function withServer(options, run) {
     secret: SECRET,
     allow: ["send_text"],
     getSock: () => (options.connected === false ? null : sock),
+    getBotIds: () => ["923496447225@s.whatsapp.net", "777888999@lid"],
     recent,
     filesDir: "/nonexistent",
     maxFileBytes: 10,
@@ -78,7 +79,11 @@ test("state and recent endpoints work; recent keeps only the newest items", asyn
     recent.add({ message_id: "1" });
     recent.add({ message_id: "2" });
     recent.add({ message_id: "3" });
-    assert.deepEqual(await (await call(base, "GET", "/state")).json(), { connected: true, allow: ["send_text"] });
+    assert.deepEqual(await (await call(base, "GET", "/state")).json(), {
+      connected: true,
+      allow: ["send_text"],
+      bot_ids: ["923496447225@s.whatsapp.net", "777888999@lid"],
+    });
     assert.deepEqual((await (await call(base, "GET", "/recent")).json()).items.map((i) => i.message_id), ["3", "2"]);
   });
 });

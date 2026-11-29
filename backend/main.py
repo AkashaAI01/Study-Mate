@@ -1,8 +1,10 @@
 import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
 from backend.config import settings
+from backend.database import init_db
 from backend.schemas import (
     EchoRequest,
     EchoResponse,
@@ -14,11 +16,21 @@ from backend.whatsapp.webhook import router as webhook_router
 
 # Temporary: core/logging.py replaces this on Day 14.
 logging.basicConfig(level=logging.INFO)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()  # create any missing database tables
+    yield
+
+
 app = FastAPI(
     title="AK - Study Mate",
     description="AK, the WhatsApp AI study assistant",
     version="1.0.0",
+    lifespan=lifespan,
 )
+
 app.include_router(webhook_router)
 
 
