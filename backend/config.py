@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     adapter_port: int = 3001
     adapter_allow: str = "send_text,send_document"
     database_url: str = "sqlite:///storage/study_mate.db"
+    # Study materials (Day 4)
+    uploads_dir: str = "storage/uploads"
+    chroma_path: str = "storage/chroma"
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    max_pdf_mb: int = 20
+    max_pdf_pages: int = 300
 
     model_config = SettingsConfigDict(env_file=".env")
 

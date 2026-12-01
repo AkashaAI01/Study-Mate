@@ -1,3 +1,4 @@
+import importlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -24,7 +25,7 @@ SessionLocal = sessionmaker(engine, expire_on_commit=False)
 
 def init_db(target: Engine = engine) -> None:
     """Create any missing tables. Safe to call on every start."""
-    import backend.models.group  # noqa: F401  (importing registers the tables)
+    importlib.import_module("backend.models")  # importing it registers every table
 
     database = target.url.database
     if (
