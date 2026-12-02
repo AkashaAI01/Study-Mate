@@ -1,8 +1,11 @@
 from backend.services import group_service
-from backend.whatsapp.group_handler import STICKER_WARNING_LIMIT, parse_command
+from backend.whatsapp.adapter import AdapterError
+from backend.whatsapp.group_handler import WARNING_LIMIT, parse_command
 from tests.helpers import (
     ADMIN_LID,
+    BOT_LID,
     GROUP,
+    OWNER_LID,
     STUDENT2_LID,
     STUDENT2_PN,
     STUDENT_LID,
@@ -122,7 +125,8 @@ def test_help_introduces_ak_and_uses_the_bang_prefix():
     assert "created by Abu Akasha" in text
     assert "notes, files and assignments" in text
     assert "keep this group disciplined" in text
-    assert "!sticker on" in text and "/" not in text.replace("(or start) / !ak", "")
+    assert "!sticker on" in text
+    assert "/help" not in text
 
 
 # ---- sticker protection ------------------------------------------------
@@ -153,7 +157,7 @@ def test_gifs_are_treated_like_stickers():
 def test_third_warning_alerts_the_admins_and_does_not_remove_anyone():
     stack = Stack()
     enable(stack, sticker=True)
-    for _ in range(STICKER_WARNING_LIMIT):
+    for _ in range(WARNING_LIMIT):
         stack.sticker()
     assert len(stack.adapter.deleted) == 3
     assert "Warning 3/3" in stack.replies[2]
@@ -269,7 +273,7 @@ def test_status_shows_the_group_settings():
     stack = Stack()
     enable(stack, sticker=True)
     stack.send("!status")
-    assert "ON (stickers and GIFs are deleted)" in stack.replies[0]
+    assert "Stickers and GIFs: ON" in stack.replies[0]
     assert "group admin: yes" in stack.replies[0]
 
 
@@ -320,12 +324,12 @@ def test_every_switch_and_deletion_is_written_to_the_audit_log():
     assert actions == ["bot_on", "sticker_on", "delete_sticker"]
 
 
-def test_replies_are_rate_limited_per_chat():
+def test_replies_to_members_are_rate_limited_per_chat():
     stack = Stack()
-    enable(stack)  # the "!ak on" reply already used one of the 5 allowed per minute
+    enable(stack)  # the admin's "!ak on" uses the admin allowance, not the members' one
     for _ in range(9):
         stack.send("!help")
-    assert len(stack.replies) == 4
+    assert len(stack.replies) == 5
 
 
 def test_a_flood_of_stickers_is_always_deleted_even_when_warnings_are_capped():
@@ -343,3 +347,272 @@ def test_a_failing_adapter_never_crashes_the_handler():
     stack.adapter.fail = True
     stack.send("!help")
     assert stack.replies == []
+
+
+# ---- !kick -------------------------------------------------------------
+def test_admin_can_remove_a_member_by_mention():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!kick", mentioned_ids=[STUDENT_LID])
+    assert stack.adapter.removed == [(GROUP, STUDENT_LID)]
+    assert "Removed" in stack.replies[-1]
+    assert stack.adapter.sent_mentions[-1] == [STUDENT_LID]
+
+
+def test_kick_by_replying_uses_the_groups_own_id_for_the_person():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin(
+        "!kick", quoted_sender_id=STUDENT_PN
+    )  # replied-to author seen as a phone number
+    assert stack.adapter.removed == [
+        (GROUP, STUDENT_LID)
+    ]  # removed using the ID the group knows
+
+
+def test_kick_clears_the_removed_members_warnings():
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.sticker()
+    assert warnings_of(stack) == 1
+    stack.as_admin("!kick", mentioned_ids=[STUDENT_LID])
+    assert warnings_of(stack) == 0
+
+
+def test_a_normal_member_cannot_remove_anyone():
+    stack = Stack()
+    enable(stack)
+    stack.send("!kick", mentioned_ids=[STUDENT2_LID])
+    assert stack.adapter.removed == [] and stack.replies == [
+        "Only group admins can use this command."
+    ]
+
+
+def test_kick_refuses_admins_the_bot_itself_and_the_owner():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!kick", mentioned_ids=[ADMIN_LID])
+    stack.as_admin("!kick", mentioned_ids=[BOT_LID])
+    stack.as_admin("!kick", mentioned_ids=[OWNER_LID])
+    assert stack.adapter.removed == []
+    assert "another group admin" in stack.replies[0]
+    assert "myself" in stack.replies[1]
+    assert "my owner" in stack.replies[2]
+
+
+def test_kick_needs_a_target_an_existing_member_and_bot_admin_rights():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!kick")
+    assert "Mention the member" in stack.replies[-1]
+    stack.as_admin("!kick", mentioned_ids=["424242@lid"])
+    assert "cannot find" in stack.replies[-1]
+    weak = Stack(bot_is_admin=False)
+    enable(weak)
+    weak.as_admin("!kick", mentioned_ids=[STUDENT_LID])
+    assert "need to be a group admin" in weak.replies[-1] and weak.adapter.removed == []
+
+
+def test_kick_reports_a_refusal_or_a_failure_honestly_and_logs_it():
+    from sqlalchemy import select
+
+    from backend.database import session_scope
+    from backend.models.group import AuditLog
+
+    stack = Stack()
+    enable(stack)
+    stack.adapter.remove_status = "403"
+    stack.as_admin("!kick", mentioned_ids=[STUDENT_LID])
+    assert "did not remove them (code 403)" in stack.replies[-1]
+
+    def broken(chat_id, member_id):
+        raise AdapterError("WhatsApp is not reachable")
+
+    stack.adapter.remove_member = broken  # only this action fails, replies still work
+    stack.as_admin("!kick", mentioned_ids=[STUDENT_LID])
+    assert "could not remove" in stack.replies[-1]
+    with session_scope(stack.sessions) as session:
+        outcomes = [
+            r.outcome
+            for r in session.scalars(select(AuditLog)).all()
+            if r.action == "kick"
+        ]
+    assert outcomes == ["refused 403", "failed"]
+
+
+# ---- !add --------------------------------------------------------------
+def test_admin_can_add_a_member_by_number_in_any_written_form():
+    for text in (
+        "!add 923001234567",
+        "!add +92 300 1234567",
+        "!add +92-300-1234567".replace("-", " "),
+    ):
+        stack = Stack()
+        enable(stack)
+        stack.as_admin(text)
+        assert stack.adapter.added == [(GROUP, "923001234567")], text
+        assert "Added" in stack.replies[-1]
+
+
+def test_add_needs_the_country_code():
+    stack = Stack()
+    enable(stack)
+    for text in ("!add", "!add 03001234567", "!add 123", "!add abc"):
+        stack.as_admin(text)
+    assert stack.adapter.added == []
+    assert all("country code" in reply for reply in stack.replies)
+
+
+def test_add_is_for_admins_and_needs_bot_admin_rights():
+    stack = Stack()
+    enable(stack)
+    stack.send("!add 923001234567")
+    assert stack.adapter.added == [] and stack.replies == [
+        "Only group admins can use this command."
+    ]
+    weak = Stack(bot_is_admin=False)
+    enable(weak)
+    weak.as_admin("!add 923001234567")
+    assert weak.adapter.added == [] and "need to be a group admin" in weak.replies[-1]
+
+
+def test_add_explains_what_whatsapp_answered_and_hides_the_full_number_in_the_log():
+    from sqlalchemy import select
+
+    from backend.database import session_scope
+    from backend.models.group import AuditLog
+
+    stack = Stack()
+    enable(stack)
+    stack.adapter.add_status = "409"
+    stack.as_admin("!add 923001234567")
+    assert "already in this group" in stack.replies[-1]
+    stack.adapter.add_status = "403"
+    stack.as_admin("!add 923001234567")
+    assert "code 403" in stack.replies[-1] and "invited" in stack.replies[-1]
+    with session_scope(stack.sessions) as session:
+        rows = [r for r in session.scalars(select(AuditLog)).all() if r.action == "add"]
+    assert {r.target for r in rows} == {"***4567"}
+    assert [r.outcome for r in rows] == ["refused 409", "refused 403"]
+
+
+# ---- !open / !close ------------------------------------------------------
+def test_admin_can_close_and_open_the_group():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!close")
+    stack.as_admin("!open")
+    assert stack.adapter.closed_calls == [(GROUP, True), (GROUP, False)]
+    assert "closed" in stack.replies[-2] and "open" in stack.replies[-1]
+
+
+def test_open_close_is_for_admins_with_a_bot_that_is_admin():
+    stack = Stack()
+    enable(stack)
+    stack.send("!close")
+    assert stack.adapter.closed_calls == []
+    weak = Stack(bot_is_admin=False)
+    enable(weak)
+    weak.as_admin("!close")
+    assert (
+        weak.adapter.closed_calls == []
+        and "need to be a group admin" in weak.replies[-1]
+    )
+
+
+# ---- group status --------------------------------------------------------
+def group_status(stack: Stack, **overrides) -> None:
+    stack.send(None, message_type="group_status", **overrides)
+
+
+def test_group_status_posts_are_allowed_until_an_admin_turns_the_rule_on():
+    stack = Stack()
+    enable(stack)
+    group_status(stack, provider_message_id="GS1")
+    assert stack.adapter.deleted == [] and stack.replies == []
+
+
+def test_group_status_on_deletes_the_post_and_warns_the_member():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!groupstatus on")
+    assert "Group status protection is now ON" in stack.replies[-1]
+    stack.adapter.sent.clear()
+    group_status(stack, provider_message_id="GS2")
+    assert stack.adapter.deleted == [(GROUP, "GS2", STUDENT_LID)]
+    assert (
+        "Group status posts are not allowed" in stack.replies[0]
+        and "1/3" in stack.replies[0]
+    )
+
+
+def test_admins_may_post_group_status_and_off_allows_it_again():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!groupstatus on")
+    stack.as_admin(None, message_type="group_status")
+    assert stack.adapter.deleted == []
+    stack.as_admin("!groupstatuson")
+    stack.as_admin("!groupstatusoff")
+    group_status(stack)
+    assert stack.adapter.deleted == []
+
+
+def test_sticker_and_group_status_rules_are_independent_with_separate_warnings():
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.sticker()  # sticker rule is on: deleted
+    group_status(stack)  # group status rule is off: allowed
+    assert len(stack.adapter.deleted) == 1
+    stack.as_admin("!groupstatus on")
+    group_status(stack)
+    assert len(stack.adapter.deleted) == 2
+    assert warnings_of(stack) == 1  # only the sticker counted under "sticker"
+
+
+def test_only_admins_can_switch_the_group_status_rule():
+    stack = Stack()
+    enable(stack)
+    stack.send("!groupstatus on")
+    assert stack.replies == ["Only group admins can use this command."]
+
+
+def test_status_shows_both_rules_and_help_lists_every_command():
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.send("!status")
+    assert "Stickers and GIFs: ON" in stack.replies[0]
+    assert "Group status posts: OFF" in stack.replies[0]
+    stack.send("!help")
+    for word in (
+        "!kick",
+        "!add",
+        "!close",
+        "!open",
+        "!groupstatus",
+        "!sticker",
+        "!resetwarn",
+        "!status",
+    ):
+        assert word in stack.replies[1], word
+
+
+def test_a_busy_admin_always_gets_an_answer_but_members_are_still_limited():
+    stack = Stack()
+    stack.as_admin("!ak on")
+    for command in (
+        "!status",
+        "!close",
+        "!open",
+        "!sticker on",
+        "!groupstatus on",
+        "!sticker off",
+        "!groupstatus off",
+    ):
+        stack.as_admin(command)
+    assert (
+        len(stack.replies) == 8
+    )  # every admin command was answered, well past 5 in a minute
+    for _ in range(9):
+        stack.send("!help")  # a member spamming !help
+    assert len(stack.replies) - 8 <= 5

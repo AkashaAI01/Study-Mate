@@ -18,6 +18,7 @@ class GroupSetting(Base):
     group_id: Mapped[str] = mapped_column(String, primary_key=True)
     bot_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     sticker_protection: Mapped[bool] = mapped_column(Boolean, default=False)
+    group_status_protection: Mapped[bool] = mapped_column(Boolean, default=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )

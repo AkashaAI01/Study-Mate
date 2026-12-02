@@ -13,6 +13,11 @@ class FakeAdapter(WhatsAppAdapter):
         self.sent: list[tuple[str, str]] = []
         self.sent_mentions: list[list[str]] = []
         self.deleted: list[tuple[str, str, str | None]] = []
+        self.removed: list[tuple[str, str]] = []
+        self.added: list[tuple[str, str]] = []
+        self.closed_calls: list[tuple[str, bool]] = []
+        self.remove_status = "200"
+        self.add_status = "200"
         self.groups = groups or {}
         self._bot_ids = bot_ids or []
         self.fail = fail
@@ -32,6 +37,23 @@ class FakeAdapter(WhatsAppAdapter):
         if self.fail:
             raise AdapterError("fake adapter failure")
         self.deleted.append((chat_id, message_id, participant))
+
+    def remove_member(self, chat_id: str, member_id: str) -> list[dict]:
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        self.removed.append((chat_id, member_id))
+        return [{"status": self.remove_status, "jid": member_id}]
+
+    def add_member(self, chat_id: str, number: str) -> list[dict]:
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        self.added.append((chat_id, number))
+        return [{"status": self.add_status, "jid": f"{number}@s.whatsapp.net"}]
+
+    def set_group_closed(self, chat_id: str, closed: bool) -> None:
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        self.closed_calls.append((chat_id, closed))
 
     def group_info(self, chat_id: str) -> dict:
         if chat_id not in self.groups:

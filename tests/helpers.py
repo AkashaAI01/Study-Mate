@@ -14,6 +14,7 @@ GROUP = "120363000000000000@g.us"
 BOT_PN = "923496447225@s.whatsapp.net"
 BOT_LID = "777888999@lid"
 OWNER_PN = "923009999999@s.whatsapp.net"
+OWNER_LID = "333444555@lid"
 ADMIN_PN = "923007777777@s.whatsapp.net"
 ADMIN_LID = "555666777@lid"
 STUDENT_PN = "923001234567@s.whatsapp.net"
@@ -45,6 +46,12 @@ def group_info(bot_is_admin: bool = True) -> dict:
                 "id": STUDENT2_LID,
                 "lid": STUDENT2_LID,
                 "phone_number": STUDENT2_PN,
+                "admin": None,
+            },
+            {
+                "id": OWNER_LID,
+                "lid": OWNER_LID,
+                "phone_number": OWNER_PN,
                 "admin": None,
             },
         ],

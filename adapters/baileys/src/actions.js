@@ -107,6 +107,23 @@ export async function removeMember(sock, { chat_id, member_id }) {
   return { results: (results ?? []).map((r) => ({ status: r.status, jid: r.jid ?? null })) };
 }
 
+export async function addMember(sock, { chat_id, number }) {
+  requireGroup(chat_id);
+  const digits = String(number ?? "");
+  if (!/^[0-9]{8,15}$/.test(digits)) {
+    throw new ActionError(400, "bad_request", "number must be 8 to 15 digits with the country code, no + or spaces");
+  }
+  const results = await sock.groupParticipantsUpdate(chat_id, [`${digits}@s.whatsapp.net`], "add");
+  return { results: (results ?? []).map((r) => ({ status: r.status, jid: r.jid ?? null })) };
+}
+
+export async function setGroupMessages(sock, { chat_id, closed }) {
+  requireGroup(chat_id);
+  if (typeof closed !== "boolean") throw new ActionError(400, "bad_request", "closed must be true or false");
+  await sock.groupSettingUpdate(chat_id, closed ? "announcement" : "not_announcement");
+  return { closed };
+}
+
 export async function getGroupInfo(sock, { chat_id }) {
   requireGroup(chat_id);
   const meta = await sock.groupMetadata(chat_id);

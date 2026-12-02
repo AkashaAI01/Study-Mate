@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   jidNormalizedUser,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
@@ -89,7 +89,11 @@ async function forwardAndLog(event, label) {
 
 async function start() {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const { version } = await fetchLatestBaileysVersion();
+  const { version } = await fetchLatestWaWebVersion();
+
+  console.log(
+    `[adapter] using live WhatsApp Web version: ${version.join(".")}`
+  );
 
   const sock = makeWASocket({
     version,

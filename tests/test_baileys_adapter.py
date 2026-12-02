@@ -82,3 +82,24 @@ def test_bot_ids_are_cached(monkeypatch):
     assert adapter.bot_ids() == ["1@s.whatsapp.net", "2@lid"]
     adapter.bot_ids()
     assert len(fake.calls) == 1
+
+
+def test_remove_add_and_close_use_the_right_actions(monkeypatch):
+    adapter, fake = make(
+        monkeypatch, body={"ok": True, "results": [{"status": "200", "jid": "1@lid"}]}
+    )
+    assert adapter.remove_member("1@g.us", "1@lid") == [
+        {"status": "200", "jid": "1@lid"}
+    ]
+    assert adapter.add_member("1@g.us", "923001234567") == [
+        {"status": "200", "jid": "1@lid"}
+    ]
+    adapter.set_group_closed("1@g.us", True)
+    assert [call[1].rsplit("/", 1)[1] for call in fake.calls] == [
+        "remove",
+        "add",
+        "group_settings",
+    ]
+    assert fake.calls[0][3] == {"chat_id": "1@g.us", "member_id": "1@lid"}
+    assert fake.calls[1][3] == {"chat_id": "1@g.us", "number": "923001234567"}
+    assert fake.calls[2][3] == {"chat_id": "1@g.us", "closed": True}

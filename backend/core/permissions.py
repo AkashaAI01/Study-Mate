@@ -63,6 +63,20 @@ class AdminChecker:
         info = self._info(chat_id)
         return bool(info and info.get("bot_is_admin"))
 
+    def find_member(self, chat_id: str, ids: Iterable[str | None]) -> dict | None:
+        """The group's own record of a person (it has the ID in the form WhatsApp
+        uses inside this group), found from any of their IDs."""
+        wanted = {jid_user(i) for i in ids} - {""}
+        info = self._info(chat_id)
+        for person in (info or {}).get("participants", []):
+            if wanted & self._person_users(person):
+                return person
+        return None
+
+    @staticmethod
+    def person_users(person: dict) -> set[str]:
+        return AdminChecker._person_users(person)
+
     def member_key(self, chat_id: str, ids: Iterable[str | None]) -> str:
         """One stable key per person, even though WhatsApp may show the same
         person as a phone number in one place and as a LID in another."""

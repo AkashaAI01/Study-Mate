@@ -56,6 +56,19 @@ class BaileysAdapter(WhatsAppAdapter):
             body["participant"] = participant
         self._request("POST", "/action/delete", body)
 
+    def remove_member(self, chat_id: str, member_id: str) -> list[dict]:
+        body = {"chat_id": chat_id, "member_id": member_id}
+        return self._request("POST", "/action/remove", body).get("results", [])
+
+    def add_member(self, chat_id: str, number: str) -> list[dict]:
+        body = {"chat_id": chat_id, "number": number}
+        return self._request("POST", "/action/add", body).get("results", [])
+
+    def set_group_closed(self, chat_id: str, closed: bool) -> None:
+        self._request(
+            "POST", "/action/group_settings", {"chat_id": chat_id, "closed": closed}
+        )
+
     def group_info(self, chat_id: str) -> dict:
         return self._request("POST", "/action/group_info", {"chat_id": chat_id})
 

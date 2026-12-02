@@ -3,10 +3,12 @@ import http from "node:http";
 
 import {
   ActionError,
+  addMember,
   deleteMessage,
   getGroupInfo,
   removeMember,
   sendDocument,
+  setGroupMessages,
   sendText,
 } from "./actions.js";
 
@@ -60,6 +62,8 @@ export function createServer({ secret, allow, getSock, getBotIds = () => [], rec
     send_document: (sock, body) => sendDocument(sock, body, { filesDir, maxBytes: maxFileBytes }),
     delete: (sock, body) => deleteMessage(sock, body),
     remove: (sock, body) => removeMember(sock, body),
+    add: (sock, body) => addMember(sock, body),
+    group_settings: (sock, body) => setGroupMessages(sock, body),
     group_info: (sock, body) => getGroupInfo(sock, body),
   };
 

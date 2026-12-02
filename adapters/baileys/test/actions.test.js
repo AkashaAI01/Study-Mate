@@ -122,3 +122,30 @@ test("sendText passes valid mentions and rejects bad ones", async () => {
   await rejects(sendText(sock, { chat_id: GROUP, text: "hi", mentions: ["nope"] }), 400, "bad_request");
   await rejects(sendText(sock, { chat_id: GROUP, text: "hi", mentions: "x" }), 400, "bad_request");
 });
+
+import { addMember, setGroupMessages } from "../src/actions.js";
+
+test("addMember builds the phone-number ID and returns WhatsApp's answers", async () => {
+  const sock = fakeSock();
+  const result = await addMember(sock, { chat_id: GROUP, number: "923001234567" });
+  assert.deepEqual(sock.calls[0], { jid: GROUP, members: ["923001234567@s.whatsapp.net"], action: "add" });
+  assert.deepEqual(result, { results: [{ status: "200", jid: "923001234567@s.whatsapp.net" }] });
+});
+
+test("addMember rejects numbers that are not full international digits", async () => {
+  const sock = fakeSock();
+  for (const number of ["0300 1234567", "+923001234567", "03001234567x", "123", undefined]) {
+    await rejects(addMember(sock, { chat_id: GROUP, number }), 400, "bad_request");
+  }
+  await rejects(addMember(sock, { chat_id: "923001234567@s.whatsapp.net", number: "923001234567" }), 400, "bad_request");
+  assert.equal(sock.calls.length, 0);
+});
+
+test("setGroupMessages closes and opens the group", async () => {
+  const calls = [];
+  const sock = { groupSettingUpdate: async (jid, mode) => calls.push([jid, mode]) };
+  assert.deepEqual(await setGroupMessages(sock, { chat_id: GROUP, closed: true }), { closed: true });
+  await setGroupMessages(sock, { chat_id: GROUP, closed: false });
+  assert.deepEqual(calls, [[GROUP, "announcement"], [GROUP, "not_announcement"]]);
+  await rejects(setGroupMessages(sock, { chat_id: GROUP, closed: "yes" }), 400, "bad_request");
+});

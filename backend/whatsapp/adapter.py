@@ -25,6 +25,18 @@ class WhatsAppAdapter(ABC):
         """Delete a message from a chat (needs the bot to be a group admin)."""
 
     @abstractmethod
+    def remove_member(self, chat_id: str, member_id: str) -> list[dict]:
+        """Remove a member (needs the bot to be a group admin). Returns WhatsApp's status per person."""
+
+    @abstractmethod
+    def add_member(self, chat_id: str, number: str) -> list[dict]:
+        """Add a member by phone number, digits only with country code. Returns the status per person."""
+
+    @abstractmethod
+    def set_group_closed(self, chat_id: str, closed: bool) -> None:
+        """Close the group (only admins may write) or open it (everyone may write)."""
+
+    @abstractmethod
     def group_info(self, chat_id: str) -> dict:
         """Group name, member list with admin flags, and whether the bot is an admin."""
 
