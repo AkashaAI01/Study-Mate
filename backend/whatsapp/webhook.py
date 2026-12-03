@@ -5,9 +5,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 
+from backend.agent.academic_qa import QAService
+from backend.agent.llm import GroqGateway
 from backend.config import settings
 from backend.core.logging import mask_id
 from backend.database import SessionLocal
+from backend.materials.embeddings import get_default_embedder
+from backend.materials.retrieval import get_default_store
 from backend.whatsapp.baileys_adapter import BaileysAdapter
 from backend.whatsapp.events import IncomingEvent
 from backend.whatsapp.message_router import MessageRouter, build_router
@@ -25,7 +29,21 @@ def get_message_router() -> MessageRouter:
         base_url=f"http://127.0.0.1:{settings.adapter_port}",
         secret=settings.adapter_shared_secret.get_secret_value(),
     )
-    return build_router(adapter, settings, SessionLocal)
+    llm = GroqGateway(
+        api_key=settings.groq_api_key.get_secret_value(),
+        model=settings.groq_model,
+        base_url=settings.groq_base_url,
+        timeout=settings.llm_timeout_seconds,
+    )
+    qa = QAService(
+        store=get_default_store(),
+        embedder=get_default_embedder(),
+        llm=llm,
+        agent_name=settings.agent_name,
+        min_score=settings.ask_min_score,
+        top_k=settings.ask_top_k,
+    )
+    return build_router(adapter, settings, SessionLocal, qa)
 
 
 def verify_adapter_secret(x_adapter_secret: str | None = Header(default=None)) -> None:

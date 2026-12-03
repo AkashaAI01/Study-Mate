@@ -103,3 +103,17 @@ def test_remove_add_and_close_use_the_right_actions(monkeypatch):
     assert fake.calls[0][3] == {"chat_id": "1@g.us", "member_id": "1@lid"}
     assert fake.calls[1][3] == {"chat_id": "1@g.us", "number": "923001234567"}
     assert fake.calls[2][3] == {"chat_id": "1@g.us", "closed": True}
+
+
+def test_send_document_sends_the_path_name_and_caption(monkeypatch):
+    adapter, fake = make(monkeypatch, body={"ok": True, "message_id": "D1"})
+    assert (
+        adapter.send_document("1@g.us", "/x/y.pdf", "Notes.pdf", "Here you go") == "D1"
+    )
+    assert fake.calls[0][1].endswith("/action/send_document")
+    assert fake.calls[0][3] == {
+        "chat_id": "1@g.us",
+        "file_path": "/x/y.pdf",
+        "file_name": "Notes.pdf",
+        "caption": "Here you go",
+    }

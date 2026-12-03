@@ -13,6 +13,7 @@ class FakeAdapter(WhatsAppAdapter):
         self.sent: list[tuple[str, str]] = []
         self.sent_mentions: list[list[str]] = []
         self.deleted: list[tuple[str, str, str | None]] = []
+        self.documents: list[tuple[str, str, str]] = []
         self.removed: list[tuple[str, str]] = []
         self.added: list[tuple[str, str]] = []
         self.closed_calls: list[tuple[str, bool]] = []
@@ -30,6 +31,14 @@ class FakeAdapter(WhatsAppAdapter):
         self.sent.append((chat_id, text))
         self.sent_mentions.append(mentions or [])
         return f"FAKE{len(self.sent)}"
+
+    def send_document(
+        self, chat_id: str, file_path: str, file_name: str, caption: str | None = None
+    ) -> str | None:
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        self.documents.append((chat_id, file_path, file_name))
+        return f"FAKEDOC{len(self.documents)}"
 
     def delete_message(
         self, chat_id: str, message_id: str, participant: str | None = None

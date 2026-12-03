@@ -2,7 +2,8 @@ import logging
 
 from sqlalchemy.orm import sessionmaker
 
-from backend.agent.prompts import greeting_text, help_text
+from backend.agent import replies
+from backend.agent.academic_qa import QAService
 from backend.config import Settings
 from backend.core.logging import mask_id
 from backend.core.permissions import AdminChecker, is_owner
@@ -58,11 +59,8 @@ class MessageRouter:
             return
         name = self._settings.agent_name
         command = parse_command(text, name)
-        reply = (
-            help_text(name)
-            if command and command.name == "help"
-            else greeting_text(name)
-        )
+        is_help = command is not None and command.name == "help"
+        reply = replies.help_text(name) if is_help else replies.greeting(name)
         if not self._limiter.allow(event.chat_id):
             return
         try:
@@ -72,15 +70,18 @@ class MessageRouter:
 
 
 def build_router(
-    adapter: WhatsAppAdapter, settings: Settings, session_factory: sessionmaker
+    adapter: WhatsAppAdapter,
+    settings: Settings,
+    session_factory: sessionmaker,
+    qa: QAService,
 ) -> MessageRouter:
     """Wire the router together. The webhook and the tests both use this."""
     limiter = SlidingWindowLimiter(MAX_REPLIES_PER_CHAT_PER_MINUTE, window_seconds=60)
-    admins = AdminChecker(adapter)
     notice_limiter = SlidingWindowLimiter(
         MAX_NOTICES_PER_CHAT_PER_MINUTE, window_seconds=60
     )
+    admins = AdminChecker(adapter)
     groups = GroupHandler(
-        adapter, settings, limiter, notice_limiter, session_factory, admins
+        adapter, settings, limiter, notice_limiter, session_factory, admins, qa
     )
     return MessageRouter(adapter, settings, limiter, groups)

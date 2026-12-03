@@ -48,6 +48,18 @@ class BaileysAdapter(WhatsAppAdapter):
             body["mentions"] = mentions
         return self._request("POST", "/action/send_text", body).get("message_id")
 
+    def send_document(
+        self, chat_id: str, file_path: str, file_name: str, caption: str | None = None
+    ) -> str | None:
+        body: dict = {
+            "chat_id": chat_id,
+            "file_path": file_path,
+            "file_name": file_name,
+        }
+        if caption:
+            body["caption"] = caption
+        return self._request("POST", "/action/send_document", body).get("message_id")
+
     def delete_message(
         self, chat_id: str, message_id: str, participant: str | None = None
     ) -> None:

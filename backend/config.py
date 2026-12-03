@@ -25,6 +25,12 @@ class Settings(BaseSettings):
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     max_pdf_mb: int = 20
     max_pdf_pages: int = 300
+    # Questions and answers (Day 5)
+    groq_model: str = "openai/gpt-oss-20b"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    llm_timeout_seconds: int = 25
+    ask_min_score: float = 0.30
+    ask_top_k: int = 4
 
     model_config = SettingsConfigDict(env_file=".env")
 

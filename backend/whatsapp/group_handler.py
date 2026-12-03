@@ -1,16 +1,21 @@
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from backend.agent.prompts import greeting_text, help_text
+from backend.agent import replies
+from backend.agent.academic_qa import QAService
+from backend.agent.prompts import MAX_QUESTION_CHARS
 from backend.config import Settings
 from backend.core.logging import mask_id
 from backend.core.permissions import AdminChecker, is_owner
 from backend.core.rate_limit import SlidingWindowLimiter
 from backend.database import session_scope
-from backend.services import group_service
+from backend.services import group_service, material_service
+from backend.services.material_service import MaterialInfo
 from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent, jid_user
 
@@ -19,10 +24,13 @@ logger = logging.getLogger(__name__)
 WARNING_LIMIT = 3
 ON_WORDS = {"on", "start"}
 OFF_WORDS = {"off", "stop"}
-ONLY_ADMINS = "Only group admins can use this command."
-NEED_ADMIN = "I need to be a group admin to do that. Please make me an admin."
+MAX_LIST_ITEMS = 30
 
-# Which setting column each rule uses, and how its warning is worded.
+ASK_PER_USER_PER_MINUTE = 3
+ASK_PER_GROUP_PER_MINUTE = 10
+FILES_PER_USER_PER_MINUTE = 3
+
+# Which setting column each rule uses, how its warning is worded, and its label.
 RULES = {
     "sticker": ("sticker_protection", "Stickers and GIFs", "Sticker protection"),
     "groupstatus": (
@@ -31,6 +39,8 @@ RULES = {
         "Group status protection",
     ),
 }
+
+Deferred = Callable[[], None] | None
 
 
 @dataclass(frozen=True)
@@ -47,7 +57,7 @@ def parse_command(text: str, agent_name: str) -> Command | None:
     """Understand commands such as '!help', '!ak on', '!stickeroff' and 'AK start'.
 
     Admin actions start with '!'. The plain-words forms 'AK on', 'AK start',
-    'AK off' and 'AK stop' also work, so an admin can just say them.
+    'AK off' and 'AK stop' also work, so the owner can just say them.
     """
     words = text.strip().split()
     if not words:
@@ -68,19 +78,31 @@ def parse_command(text: str, agent_name: str) -> Command | None:
         if len(words) < 2:
             return None
         name, words = words[1].lower(), words[1:]
-    # Compact forms: !stickeron, !stickeroff, !groupstatuson, !akon, !botoff
-    match = re.fullmatch(r"(sticker|groupstatus|ak|bot)(on|off|start|stop)", name)
+    # Compact forms: !stickeron, !stickeroff, !groupstatuson, !akon, !botoff, !askon
+    match = re.fullmatch(r"(sticker|groupstatus|ak|bot|ask)(on|off|start|stop)", name)
     if match:
         return Command(_canonical(match.group(1), agent_name), (match.group(2),))
     return Command(_canonical(name, agent_name), tuple(w.lower() for w in words[1:]))
 
 
+def rest_of_command(text: str) -> str:
+    """Everything after the command word, exactly as typed ('!ask What is RAG?' -> 'What is RAG?')."""
+    match = re.match(r"^\s*!\s*\S+\s*(.*)$", text, flags=re.DOTALL)
+    return match.group(1).strip() if match else ""
+
+
+def safe_filename(title: str) -> str:
+    cleaned = re.sub(r"[^\w .-]", "", title, flags=re.UNICODE)
+    cleaned = re.sub(r"\.{2,}", ".", cleaned).strip(" .")[:80] or "file"
+    return f"{cleaned}.pdf"
+
+
 class GroupHandler:
     """Everything AK does inside a WhatsApp group.
 
-    Safe by default: a group is ignored until one of its admins (or the Master
-    Owner) turns AK on, every switch starts OFF, and only group admins or the
-    owner can give commands that change anything.
+    Safe by default: a group is ignored until the owner turns AK on, every
+    switch starts OFF, only the owner controls AK itself and question answering,
+    and only group admins (or the owner) give commands that change the group.
     """
 
     def __init__(
@@ -91,13 +113,20 @@ class GroupHandler:
         notice_limiter: SlidingWindowLimiter,
         session_factory: sessionmaker,
         admins: AdminChecker,
+        qa: QAService,
     ):
         self._adapter = adapter
         self._settings = settings
-        self._limiter = limiter  # for replies to commands and chat
-        self._notice_limiter = notice_limiter  # for rule-enforcement warnings
+        self._limiter = limiter  # replies to ordinary members
+        self._notice_limiter = (
+            notice_limiter  # admin answers, warnings, answers to questions
+        )
         self._sessions = session_factory
         self._admins = admins
+        self._qa = qa
+        self._ask_user = SlidingWindowLimiter(ASK_PER_USER_PER_MINUTE, 60)
+        self._ask_group = SlidingWindowLimiter(ASK_PER_GROUP_PER_MINUTE, 60)
+        self._files_user = SlidingWindowLimiter(FILES_PER_USER_PER_MINUTE, 60)
 
     # -- small helpers ------------------------------------------------
     @property
@@ -113,8 +142,8 @@ class GroupHandler:
         notice: bool = False,
     ) -> None:
         """Send a reply, unless this chat has already had too many lately.
-        Enforcement warnings have their own, larger allowance, so a burst of
-        violations can never swallow the alert that tells admins about it."""
+        Enforcement warnings and answers have their own, larger allowance, so a
+        burst of violations can never swallow the alert that tells admins."""
         limiter = self._notice_limiter if notice else self._limiter
         if not limiter.allow(event.chat_id):
             logger.warning(
@@ -129,8 +158,7 @@ class GroupHandler:
     def _ack(
         self, event: IncomingEvent, text: str, mentions: list[str] | None = None
     ) -> None:
-        """Answer a command that an admin (or the owner) was allowed to give. Admins use
-        the larger allowance, so a busy admin is never left without an answer."""
+        """Answer a command that an admin (or the owner) was allowed to give."""
         self._say(event, text, mentions, notice=True)
 
     @staticmethod
@@ -146,10 +174,12 @@ class GroupHandler:
         """Who a command is about: the first @mention, or the author of the replied-to message."""
         return event.mentioned_ids[0] if event.mentioned_ids else event.quoted_sender_id
 
+    def _is_owner(self, event: IncomingEvent) -> bool:
+        return is_owner(self._settings.owner_number, self._sender_ids(event))
+
     def _may_manage(self, event: IncomingEvent) -> bool:
-        ids = self._sender_ids(event)
-        return is_owner(self._settings.owner_number, ids) or self._admins.is_admin(
-            event.chat_id, ids
+        return self._is_owner(event) or self._admins.is_admin(
+            event.chat_id, self._sender_ids(event)
         )
 
     def _name_called(self, text: str) -> bool:
@@ -172,52 +202,56 @@ class GroupHandler:
         if bots & {jid_user(i) for i in self._sender_ids(event)}:
             return  # loop prevention: never react to our own messages
         command = parse_command(text, self._name)
+
+        deferred: Deferred = None
         with session_scope(self._sessions) as session:
             setting = group_service.get_setting(session, event.chat_id)
 
             if command and command.name == "ak":
                 self._power(event, command, session)
-                return
-            if not setting.bot_enabled:
-                return  # deny by default: stay silent in groups where AK is off
-            if event.message_type in {"sticker", "gif"}:
+            elif not setting.bot_enabled:
+                pass  # deny by default: stay silent in groups where AK is off
+            elif event.message_type in {"sticker", "gif"}:
                 self._enforce(event, session, "sticker")
-                return
-            if event.message_type == "group_status":
+            elif event.message_type == "group_status":
                 self._enforce(event, session, "groupstatus")
-                return
-            if command is None:
+            elif command is None:
                 self._maybe_greet(event, text)
-                return
-            handler = {
-                "help": self._help,
-                "status": self._status,
-                "sticker": self._rule_switch,
-                "groupstatus": self._rule_switch,
-                "resetwarn": self._resetwarn,
-                "kick": self._kick,
-                "add": self._add,
-                "open": self._open_close,
-                "close": self._open_close,
-            }.get(command.name)
-            if handler:
-                handler(event, command, session)
+            else:
+                handler = {
+                    "help": self._help,
+                    "status": self._status,
+                    "sticker": self._rule_switch,
+                    "groupstatus": self._rule_switch,
+                    "resetwarn": self._resetwarn,
+                    "kick": self._kick,
+                    "add": self._add,
+                    "open": self._open_close,
+                    "close": self._open_close,
+                    "ask": self._ask,
+                    "notes": self._library,
+                    "assignment": self._library,
+                    "papers": self._library,
+                }.get(command.name)
+                if handler:
+                    deferred = handler(event, command, session)
+        # Slow work (the AI model, sending files) runs after the database session is closed,
+        # so the database is never kept busy while we wait for the network.
+        if deferred:
+            deferred()
 
-    # -- on / off --------------------------------------------------------
+    # -- owner-only switches ---------------------------------------------
     def _power(self, event: IncomingEvent, command: Command, session: Session) -> None:
         action = command.args[0] if command.args else ""
         if action not in ON_WORDS | OFF_WORDS:
             return
-        if not self._may_manage(event):
-            self._say(event, ONLY_ADMINS)
+        if not self._is_owner(event):
+            self._say(event, replies.ONLY_OWNER)
             return
         setting = group_service.get_setting(session, event.chat_id)
         turning_on = action in ON_WORDS
         if setting.bot_enabled == turning_on:
-            self._ack(
-                event,
-                f"{self._name} is already {'ON' if turning_on else 'OFF'} in this group.",
-            )
+            self._ack(event, replies.already(self._name, turning_on))
             return
         setting.bot_enabled = turning_on
         group_service.log_audit(
@@ -226,39 +260,44 @@ class GroupHandler:
             self._actor(event),
             f"bot_{'on' if turning_on else 'off'}",
         )
-        if turning_on:
-            self._ack(
-                event,
-                f"{self._name} is now ON in this group. Type !help to see what I can do.",
-            )
-        else:
-            self._ack(
-                event,
-                f"{self._name} is now OFF in this group. An admin can turn me on again with !{self._name.lower()} on.",
-            )
+        self._ack(
+            event,
+            replies.bot_on(self._name) if turning_on else replies.bot_off(self._name),
+        )
+
+    def _ask_switch(self, event: IncomingEvent, action: str, session: Session) -> None:
+        if not self._is_owner(event):
+            self._say(event, replies.ONLY_OWNER)
+            return
+        setting = group_service.get_setting(session, event.chat_id)
+        turning_on = action in ON_WORDS
+        setting.ask_enabled = turning_on
+        group_service.log_audit(
+            session,
+            event.chat_id,
+            self._actor(event),
+            f"ask_{'on' if turning_on else 'off'}",
+        )
+        self._ack(
+            event,
+            replies.ask_on() if turning_on else replies.ask_switched_off(),
+        )
 
     # -- information -------------------------------------------------------
     def _help(self, event: IncomingEvent, command: Command, session: Session) -> None:
-        self._say(event, help_text(self._name))
+        self._say(event, replies.help_text(self._name))
 
     def _status(self, event: IncomingEvent, command: Command, session: Session) -> None:
         setting = group_service.get_setting(session, event.chat_id)
-        sticker = (
-            "ON (deleted and warned)" if setting.sticker_protection else "OFF (allowed)"
-        )
-        status = (
-            "ON (deleted and warned)"
-            if setting.group_status_protection
-            else "OFF (allowed)"
-        )
-        admin = (
-            "yes"
-            if self._admins.bot_is_admin(event.chat_id)
-            else "no (I need admin rights to delete or remove)"
-        )
         self._say(
             event,
-            f"{self._name} is ON.\nStickers and GIFs: {sticker}\nGroup status posts: {status}\nI am a group admin: {admin}",
+            replies.status(
+                self._name,
+                bool(setting.ask_enabled),
+                bool(setting.sticker_protection),
+                bool(setting.group_status_protection),
+                self._admins.bot_is_admin(event.chat_id),
+            ),
         )
 
     def _maybe_greet(self, event: IncomingEvent, text: str) -> None:
@@ -266,7 +305,7 @@ class GroupHandler:
         mentioned = bots & {jid_user(i) for i in event.mentioned_ids}
         replied = jid_user(event.quoted_sender_id) in bots - {""}
         if mentioned or replied or self._name_called(text):
-            self._say(event, greeting_text(self._name))
+            self._say(event, replies.greeting(self._name))
 
     # -- rule switches (stickers, group status) -------------------------
     def _rule_switch(
@@ -275,10 +314,10 @@ class GroupHandler:
         column, noun, label = RULES[command.name]
         action = command.args[0] if command.args else ""
         if action not in {"on", "off"}:
-            self._say(event, f"Use !{command.name} on or !{command.name} off.")
+            self._say(event, replies.rule_usage(command.name))
             return
         if not self._may_manage(event):
-            self._say(event, ONLY_ADMINS)
+            self._say(event, replies.ONLY_ADMINS)
             return
         setting = group_service.get_setting(session, event.chat_id)
         setattr(setting, column, action == "on")
@@ -286,12 +325,12 @@ class GroupHandler:
             session, event.chat_id, self._actor(event), f"{command.name}_{action}"
         )
         if action == "off":
-            self._ack(event, f"{label} is now OFF. {noun} are allowed.")
-            return
-        reply = f"{label} is now ON. {noun} from members will be deleted and the sender warned."
-        if not self._admins.bot_is_admin(event.chat_id):
-            reply += "\nI am not a group admin yet, so I cannot delete anything. Please make me an admin."
-        self._ack(event, reply)
+            self._ack(event, replies.rule_off(label, noun))
+        else:
+            self._ack(
+                event,
+                replies.rule_on(label, noun, self._admins.bot_is_admin(event.chat_id)),
+            )
 
     def _enforce(self, event: IncomingEvent, session: Session, kind: str) -> None:
         column, noun, _ = RULES[kind]
@@ -329,14 +368,14 @@ class GroupHandler:
             return
         self._say(
             event,
-            f"@{jid_user(who)} {noun} are not allowed in this group. Warning {count}/{WARNING_LIMIT}.",
+            replies.warning(jid_user(who), noun, count, WARNING_LIMIT),
             [who],
             notice=True,
         )
         if count == WARNING_LIMIT:
             self._say(
                 event,
-                f"@{jid_user(who)} has reached {WARNING_LIMIT} warnings. Admins, you can decide what to do next.",
+                replies.warning_limit(jid_user(who), WARNING_LIMIT),
                 [who],
                 notice=True,
             )
@@ -345,52 +384,47 @@ class GroupHandler:
         self, event: IncomingEvent, command: Command, session: Session
     ) -> None:
         if not self._may_manage(event):
-            self._say(event, ONLY_ADMINS)
+            self._say(event, replies.ONLY_ADMINS)
             return
         target = self._target_id(event)
         if not target:
-            self._ack(
-                event,
-                "Mention the member or reply to their message, for example: @member !resetwarn",
-            )
+            self._ack(event, replies.need_target("resetwarn"))
             return
         key = self._admins.member_key(event.chat_id, [target])
         group_service.reset_warnings(session, event.chat_id, key)
         group_service.log_audit(
             session, event.chat_id, self._actor(event), "resetwarn", key
         )
-        self._ack(event, f"Warnings cleared for @{jid_user(target)}.", [target])
+        self._ack(event, replies.warnings_cleared(jid_user(target)), [target])
 
     # -- members ---------------------------------------------------------------
     def _kick(self, event: IncomingEvent, command: Command, session: Session) -> None:
         if not self._may_manage(event):
-            self._say(event, ONLY_ADMINS)
+            self._say(event, replies.ONLY_ADMINS)
             return
         target = self._target_id(event)
         if not target:
-            self._ack(
-                event, "Mention the member or reply to their message, then write !kick."
-            )
+            self._ack(event, replies.need_target("kick"))
             return
         if not self._admins.bot_is_admin(event.chat_id):
-            self._ack(event, NEED_ADMIN)
+            self._ack(event, replies.NEED_ADMIN)
             return
         person = self._admins.find_member(event.chat_id, [target])
         if person is None:
-            self._ack(event, "I cannot find that member in this group.")
+            self._ack(event, "🔎 I cannot find that member in this group.")
             return
 
         their_ids = self._admins.person_users(person)
         if their_ids & {jid_user(i) for i in self._safe_bot_ids()}:
-            self._ack(event, "I cannot remove myself.")
+            self._ack(event, "🚫 I cannot remove myself.")
             return
         if is_owner(self._settings.owner_number, list(their_ids)):
-            self._ack(event, "I will not remove my owner.")
+            self._ack(event, "🚫 I will not remove my owner.")
             return
         if person.get("admin"):
             self._ack(
                 event,
-                "I cannot remove another group admin. Remove their admin role first.",
+                "🚫 I cannot remove another group admin. Remove their admin role first.",
             )
             return
 
@@ -409,7 +443,7 @@ class GroupHandler:
             )
             self._ack(
                 event,
-                "I could not remove them. Please try again, or remove them by hand.",
+                "⚠️ I could not remove them. Please try again, or remove them by hand.",
             )
             return
 
@@ -419,7 +453,7 @@ class GroupHandler:
             group_service.log_audit(
                 session, event.chat_id, self._actor(event), "kick", key
             )
-            self._ack(event, f"Removed @{jid_user(target)} from the group.", [target])
+            self._ack(event, replies.removed(jid_user(target)), [target])
         else:
             group_service.log_audit(
                 session,
@@ -429,21 +463,18 @@ class GroupHandler:
                 key,
                 outcome=f"refused {status}",
             )
-            self._ack(event, f"WhatsApp did not remove them (code {status}).")
+            self._ack(event, f"⚠️ WhatsApp did not remove them (code {status}).")
 
     def _add(self, event: IncomingEvent, command: Command, session: Session) -> None:
         if not self._may_manage(event):
-            self._say(event, ONLY_ADMINS)
+            self._say(event, replies.ONLY_ADMINS)
             return
         digits = "".join(ch for ch in " ".join(command.args) if ch.isdigit())
         if not 8 <= len(digits) <= 15 or digits.startswith("0"):
-            self._ack(
-                event,
-                "Write the number with the country code, for example: !add 923001234567",
-            )
+            self._ack(event, replies.add_usage())
             return
         if not self._admins.bot_is_admin(event.chat_id):
-            self._ack(event, NEED_ADMIN)
+            self._ack(event, replies.NEED_ADMIN)
             return
 
         target = f"***{digits[-4:]}"
@@ -460,7 +491,7 @@ class GroupHandler:
                 outcome="failed",
             )
             self._ack(
-                event, "I could not add them. Please try again, or add them by hand."
+                event, "⚠️ I could not add them. Please try again, or add them by hand."
             )
             return
 
@@ -474,13 +505,13 @@ class GroupHandler:
             outcome="ok" if status.startswith("2") else f"refused {status}",
         )
         if status.startswith("2"):
-            self._ack(event, "Added the new member to the group.")
+            self._ack(event, replies.added())
         elif status == "409":
-            self._ack(event, "That person is already in this group.")
+            self._ack(event, "ℹ️ That person is already in this group.")
         else:
             self._ack(
                 event,
-                f"WhatsApp did not add them directly (code {status}). They may need to be invited "
+                f"⚠️ WhatsApp did not add them directly (code {status}). They may need to be invited "
                 "with the group link, or their privacy settings do not allow being added.",
             )
 
@@ -488,22 +519,123 @@ class GroupHandler:
         self, event: IncomingEvent, command: Command, session: Session
     ) -> None:
         if not self._may_manage(event):
-            self._say(event, ONLY_ADMINS)
+            self._say(event, replies.ONLY_ADMINS)
             return
         if not self._admins.bot_is_admin(event.chat_id):
-            self._ack(event, NEED_ADMIN)
+            self._ack(event, replies.NEED_ADMIN)
             return
         closing = command.name == "close"
         try:
             self._adapter.set_group_closed(event.chat_id, closing)
         except AdapterError as err:
             logger.warning("open/close: failed: %s", err)
-            self._ack(event, "I could not change the group setting. Please try again.")
+            self._ack(
+                event, "⚠️ I could not change the group setting. Please try again."
+            )
             return
         group_service.log_audit(
             session, event.chat_id, self._actor(event), command.name
         )
-        if closing:
-            self._ack(event, "The group is now closed. Only admins can send messages.")
+        self._ack(event, replies.group_closed() if closing else replies.group_opened())
+
+    # -- questions ----------------------------------------------------------------
+    def _ask(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> Deferred:
+        rest = rest_of_command(event.text or "")
+        switch_words = ON_WORDS | OFF_WORDS
+        if rest.lower() in switch_words:  # "!ask on"
+            action = rest.lower()
+        elif not rest and command.args and command.args[0] in switch_words:  # "!askon"
+            action = command.args[0]
         else:
-            self._ack(event, "The group is now open. Everyone can send messages.")
+            action = ""
+        if action:
+            self._ask_switch(event, action, session)
+            return None
+        setting = group_service.get_setting(session, event.chat_id)
+        if not setting.ask_enabled:
+            self._say(event, replies.ask_off())
+            return None
+        if not rest:
+            self._say(event, replies.ask_usage())
+            return None
+        if len(rest) > MAX_QUESTION_CHARS:
+            self._say(event, replies.ask_too_long(MAX_QUESTION_CHARS))
+            return None
+        user = f"{event.chat_id}:{self._actor(event)}"
+        if not (self._ask_user.allow(user) and self._ask_group.allow(event.chat_id)):
+            self._say(event, replies.SLOW_DOWN)
+            return None
+
+        hits = self._qa.retrieve(
+            session, event.chat_id, rest
+        )  # database work, done inside the session
+        return lambda: self._finish_ask(event, rest, hits)
+
+    def _finish_ask(self, event: IncomingEvent, question: str, hits: list) -> None:
+        result = self._qa.answer(
+            question, hits
+        )  # the slow part: waits for the AI model
+        if result.status == "answered":
+            sources = [(s.number, s.title, s.page) for s in result.sources]
+            self._say(event, replies.answer(result.text, sources), notice=True)
+        elif result.status == "not_found":
+            self._say(event, replies.not_found(), notice=True)
+        else:
+            self._say(event, replies.trouble(), notice=True)
+
+    # -- notes, assignments, past papers ----------------------------------------
+    def _library(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> Deferred:
+        kind = command.name
+        items = material_service.list_materials(
+            session, event.chat_id, material_service.TYPE_BY_COMMAND[kind]
+        )
+        if not items:
+            self._say(event, replies.library_empty(kind))
+            return None
+        rest = rest_of_command(event.text or "")
+        if not rest:
+            shown = items[:MAX_LIST_ITEMS]
+            rows = [(i.title, i.subject, i.pages) for i in shown]
+            self._say(
+                event, replies.library_list(kind, rows, hidden=len(items) - len(shown))
+            )
+            return None
+
+        matches = material_service.pick(items, rest)
+        if not matches:
+            self._say(event, replies.library_no_match(kind))
+            return None
+        if len(matches) > 1:
+            rows = [(i.title, i.subject, i.pages) for i in matches[:MAX_LIST_ITEMS]]
+            self._say(
+                event,
+                replies.library_list(kind, rows)
+                + "\n\n💡 Be more specific to get one file.",
+            )
+            return None
+        if not self._files_user.allow(f"{event.chat_id}:{self._actor(event)}"):
+            self._say(event, replies.SLOW_DOWN)
+            return None
+        chosen = matches[0]
+        return lambda: self._send_file(event, chosen)
+
+    def _send_file(self, event: IncomingEvent, material: MaterialInfo) -> None:
+        path = Path(self._settings.uploads_dir).resolve() / material.stored_name
+        if not path.is_file():
+            logger.error("material %s is missing on disk", material.id)
+            self._say(event, replies.library_failed(), notice=True)
+            return
+        try:
+            self._adapter.send_document(
+                event.chat_id,
+                str(path),
+                safe_filename(material.title),
+                replies.library_sending(material.title),
+            )
+        except AdapterError as err:
+            logger.warning("library: could not send file: %s", err)
+            self._say(event, replies.library_failed(), notice=True)

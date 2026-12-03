@@ -1,11 +1,20 @@
 import itertools
+import tempfile
+import uuid
+from pathlib import Path
 
+import pymupdf
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from backend.agent.academic_qa import QAService
+from backend.agent.llm import LLMResult
 from backend.config import Settings
-from backend.database import init_db
+from backend.database import init_db, session_scope
+from backend.materials.embeddings import HashingEmbedder
+from backend.materials.retrieval import VectorStore
+from backend.materials.upload import ingest_pdf
 from backend.whatsapp.events import IncomingEvent
 from backend.whatsapp.fake_adapter import FakeAdapter
 from backend.whatsapp.message_router import build_router
@@ -67,6 +76,31 @@ def memory_session_factory() -> sessionmaker:
     return sessionmaker(engine, expire_on_commit=False)
 
 
+class FakeLLM:
+    """A stand-in for the AI model: it returns what the test tells it to and remembers what it was asked."""
+
+    def __init__(self, reply: str = "NOT_FOUND"):
+        self.reply = reply
+        self.error: Exception | None = None
+        self.calls: list[list[dict]] = []
+
+    def complete(self, messages: list[dict], max_tokens: int = 1200) -> LLMResult:
+        self.calls.append(messages)
+        if self.error:
+            raise self.error
+        return LLMResult(self.reply, 100, 20)
+
+
+def make_pdf(path: Path, pages: list[str]) -> Path:
+    document = pymupdf.open()
+    for text in pages:
+        page = document.new_page()
+        page.insert_textbox(pymupdf.Rect(72, 72, 520, 760), text, fontsize=11)
+    document.save(path)
+    document.close()
+    return path
+
+
 class Stack:
     """A whole AK backend wired to a FakeAdapter and an in-memory database."""
 
@@ -76,9 +110,41 @@ class Stack:
         self.adapter = FakeAdapter(
             bot_ids=[BOT_PN, BOT_LID], groups={GROUP: group_info(bot_is_admin)}
         )
-        self.settings = Settings(agent_name="AK", owner_number="+92 300 9999999")
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.settings = Settings(
+            agent_name="AK",
+            owner_number="+92 300 9999999",
+            uploads_dir=str(self.tmp / "uploads"),
+            ask_min_score=0.2,
+        )
         self.sessions = memory_session_factory()
-        self.router = build_router(self.adapter, self.settings, self.sessions)
+        self.store = VectorStore.in_memory(f"test_{uuid.uuid4().hex}")
+        self.embedder = HashingEmbedder()
+        self.llm = FakeLLM()
+        self.qa = QAService(self.store, self.embedder, self.llm, "AK", 0.2, 4)
+        self.router = build_router(self.adapter, self.settings, self.sessions, self.qa)
+
+    def add_material(
+        self, pages, title="Biology 1", groups=(GROUP,), material_type="notes"
+    ):
+        """Put a real PDF into the library, exactly as scripts/ingest_pdf.py would."""
+        path = make_pdf(self.tmp / f"{uuid.uuid4().hex}.pdf", pages)
+        with session_scope(self.sessions) as session:
+            result = ingest_pdf(
+                source=path,
+                title=title,
+                subject="BIO",
+                material_type=material_type,
+                group_ids=list(groups),
+                uploader="owner",
+                session=session,
+                store=self.store,
+                embedder=self.embedder,
+                settings=self.settings,
+            )
+        assert result.ok, result.message
+        return result
 
     def event(self, text: str | None, **overrides) -> IncomingEvent:
         data = {

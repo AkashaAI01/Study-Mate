@@ -9,7 +9,11 @@ def get_setting(session: Session, group_id: str) -> GroupSetting:
     setting = session.get(GroupSetting, group_id)
     if setting is None:
         setting = GroupSetting(
-            group_id=group_id, bot_enabled=False, sticker_protection=False
+            group_id=group_id,
+            bot_enabled=False,
+            sticker_protection=False,
+            group_status_protection=False,
+            ask_enabled=False,
         )
         session.add(setting)
     return setting

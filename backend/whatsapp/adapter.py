@@ -19,6 +19,12 @@ class WhatsAppAdapter(ABC):
         """Send a text message (optionally mentioning people); return its message ID if known."""
 
     @abstractmethod
+    def send_document(
+        self, chat_id: str, file_path: str, file_name: str, caption: str | None = None
+    ) -> str | None:
+        """Send a PDF stored under storage/uploads into a chat."""
+
+    @abstractmethod
     def delete_message(
         self, chat_id: str, message_id: str, participant: str | None = None
     ) -> None:

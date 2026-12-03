@@ -25,7 +25,7 @@ def test_personal_chat_only_answers_the_owner():
 def test_owner_gets_a_greeting_for_other_text():
     stack = Stack()
     stack.router.handle_event(personal(OWNER_PN, "hello"))
-    assert "Type !help" in stack.replies[0]
+    assert "*!help*" in stack.replies[0]
 
 
 def test_non_message_and_empty_events_are_ignored():

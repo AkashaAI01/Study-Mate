@@ -1,3 +1,4 @@
+from backend.agent.replies import ONLY_ADMINS, ONLY_OWNER
 from backend.services import group_service
 from backend.whatsapp.adapter import AdapterError
 from backend.whatsapp.group_handler import WARNING_LIMIT, parse_command
@@ -22,7 +23,7 @@ def warnings_of(stack: Stack, user: str = "923001234567") -> int:
 
 
 def enable(stack: Stack, sticker: bool = False) -> None:
-    stack.as_admin("!ak on")
+    stack.as_owner("!ak on")
     if sticker:
         stack.as_admin("!sticker on")
     stack.adapter.sent.clear()
@@ -60,10 +61,10 @@ def test_ak_is_silent_in_a_group_until_an_admin_turns_it_on():
     assert stack.replies == []
 
 
-def test_a_group_admin_can_turn_ak_on_by_command_or_by_saying_it():
+def test_the_owner_can_turn_ak_on_by_command_or_by_saying_it():
     for phrase in ("!ak on", "!ak start", "AK on", "AK start", "!bot on"):
         stack = Stack()
-        stack.as_admin(phrase)
+        stack.as_owner(phrase)
         assert "now ON" in stack.replies[0], phrase
         stack.send("!help")
         assert "created by Abu Akasha" in stack.replies[-1]
@@ -75,43 +76,55 @@ def test_the_owner_can_turn_ak_on_even_if_not_a_group_admin():
     assert "now ON" in stack.replies[0]
 
 
-def test_a_normal_member_cannot_turn_ak_on_or_off():
+def test_nobody_but_the_owner_can_turn_ak_on():
     stack = Stack()
     stack.send("!ak on")
-    assert stack.replies == ["Only group admins can use this command."]
+    stack.as_admin("!ak on")
+    stack.as_admin("AK start")
+    assert stack.replies == [ONLY_OWNER] * 3
+    stack.send("!help")  # AK is still OFF in this group, so it stays silent
+    assert len(stack.replies) == 3
+
+
+def test_nobody_but_the_owner_can_turn_ak_off():
+    stack = Stack()
     enable(stack)
     stack.send("AK off")
-    assert stack.replies == ["Only group admins can use this command."]
+    stack.as_admin("!ak off")
+    assert stack.replies == [
+        ONLY_OWNER,
+        ONLY_OWNER,
+    ]  # enable() had cleared the earlier replies
     stack.send("!help")
-    assert len(stack.replies) == 2  # still on: help answered
+    assert "created by Abu Akasha" in stack.replies[-1]  # still ON
 
 
 def test_off_stops_everything_and_on_again_works():
     stack = Stack()
     enable(stack, sticker=True)
-    stack.as_admin("!ak off")
+    stack.as_owner("!ak off")
     assert "now OFF" in stack.replies[-1]
     count = len(stack.replies)
     stack.send("!help")
     stack.sticker()
     assert len(stack.replies) == count and stack.adapter.deleted == []
-    stack.as_admin("AK start")
+    stack.as_owner("AK start")
     assert "now ON" in stack.replies[-1]
 
 
 def test_turning_on_twice_says_already_on():
     stack = Stack()
-    stack.as_admin("!ak on")
-    stack.as_admin("!ak on")
+    stack.as_owner("!ak on")
+    stack.as_owner("!ak on")
     assert "already ON" in stack.replies[-1]
 
 
 def test_the_state_survives_a_restart_because_it_is_in_the_database():
     stack = Stack()
-    stack.as_admin("!ak on")
+    stack.as_owner("!ak on")
     from backend.whatsapp.message_router import build_router
 
-    rebuilt = build_router(stack.adapter, stack.settings, stack.sessions)
+    rebuilt = build_router(stack.adapter, stack.settings, stack.sessions, stack.qa)
     rebuilt.handle_event(stack.event("!help"))
     assert "created by Abu Akasha" in stack.replies[-1]
 
@@ -181,7 +194,7 @@ def test_without_admin_rights_ak_does_not_try_to_delete():
 
 def test_sticker_on_warns_when_the_bot_is_not_admin():
     stack = Stack(bot_is_admin=False)
-    stack.as_admin("!ak on")
+    stack.as_owner("!ak on")
     stack.as_admin("!sticker on")
     assert "not a group admin" in stack.replies[-1]
 
@@ -218,14 +231,14 @@ def test_a_normal_member_cannot_switch_stickers_on_or_off():
     stack = Stack()
     enable(stack)
     stack.send("!sticker on")
-    assert stack.replies == ["Only group admins can use this command."]
+    assert stack.replies == [ONLY_ADMINS]
 
 
 def test_sticker_command_needs_on_or_off():
     stack = Stack()
     enable(stack)
     stack.as_admin("!sticker")
-    assert "!sticker on or !sticker off" in stack.replies[0]
+    assert "!sticker on" in stack.replies[0] and "!sticker off" in stack.replies[0]
 
 
 def test_stickeron_and_stickeroff_still_work():
@@ -273,8 +286,8 @@ def test_status_shows_the_group_settings():
     stack = Stack()
     enable(stack, sticker=True)
     stack.send("!status")
-    assert "Stickers and GIFs: ON" in stack.replies[0]
-    assert "group admin: yes" in stack.replies[0]
+    assert "Stickers and GIFs: 🛡️ ON" in stack.replies[0]
+    assert "group admin: ✅ yes" in stack.replies[0]
 
 
 def test_mention_reply_and_name_call_get_a_short_greeting_when_on():
@@ -283,7 +296,7 @@ def test_mention_reply_and_name_call_get_a_short_greeting_when_on():
     stack.send("@AK hi", mentioned_ids=["777888999@lid"])
     stack.send("thanks", quoted_sender_id=ADMIN_LID.replace("555666777", "777888999"))
     stack.send("AK, what is RAG?")
-    assert len(stack.replies) == 3 and "Type !help" in stack.replies[0]
+    assert len(stack.replies) == 3 and "*!help*" in stack.replies[0]
     stack.send("anyone did the assignment?")
     stack.send("akhir kab tak submit karna hai?")
     stack.send("@Ali hi", mentioned_ids=["923111111111@s.whatsapp.net"])
@@ -383,9 +396,7 @@ def test_a_normal_member_cannot_remove_anyone():
     stack = Stack()
     enable(stack)
     stack.send("!kick", mentioned_ids=[STUDENT2_LID])
-    assert stack.adapter.removed == [] and stack.replies == [
-        "Only group admins can use this command."
-    ]
+    assert stack.adapter.removed == [] and stack.replies == [ONLY_ADMINS]
 
 
 def test_kick_refuses_admins_the_bot_itself_and_the_owner():
@@ -467,9 +478,7 @@ def test_add_is_for_admins_and_needs_bot_admin_rights():
     stack = Stack()
     enable(stack)
     stack.send("!add 923001234567")
-    assert stack.adapter.added == [] and stack.replies == [
-        "Only group admins can use this command."
-    ]
+    assert stack.adapter.added == [] and stack.replies == [ONLY_ADMINS]
     weak = Stack(bot_is_admin=False)
     enable(weak)
     weak.as_admin("!add 923001234567")
@@ -574,15 +583,15 @@ def test_only_admins_can_switch_the_group_status_rule():
     stack = Stack()
     enable(stack)
     stack.send("!groupstatus on")
-    assert stack.replies == ["Only group admins can use this command."]
+    assert stack.replies == [ONLY_ADMINS]
 
 
 def test_status_shows_both_rules_and_help_lists_every_command():
     stack = Stack()
     enable(stack, sticker=True)
     stack.send("!status")
-    assert "Stickers and GIFs: ON" in stack.replies[0]
-    assert "Group status posts: OFF" in stack.replies[0]
+    assert "Stickers and GIFs: 🛡️ ON" in stack.replies[0]
+    assert "Group status posts: ✅ OFF" in stack.replies[0]
     stack.send("!help")
     for word in (
         "!kick",
@@ -599,7 +608,7 @@ def test_status_shows_both_rules_and_help_lists_every_command():
 
 def test_a_busy_admin_always_gets_an_answer_but_members_are_still_limited():
     stack = Stack()
-    stack.as_admin("!ak on")
+    stack.as_owner("!ak on")
     for command in (
         "!status",
         "!close",
