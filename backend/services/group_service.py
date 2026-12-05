@@ -14,6 +14,7 @@ def get_setting(session: Session, group_id: str) -> GroupSetting:
             sticker_protection=False,
             group_status_protection=False,
             ask_enabled=False,
+            chat_enabled=False,
         )
         session.add(setting)
     return setting

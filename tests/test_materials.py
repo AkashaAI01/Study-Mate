@@ -53,7 +53,7 @@ class Env:
         self.embedder = HashingEmbedder()
 
     def ingest(
-        self, path: Path, groups, title="Notes", material_type="notes", embedder=None
+        self, path: Path, groups, title="Notes", material_type="handouts", embedder=None
     ):
         with session_scope(self.sessions) as session:
             return ingest_pdf(

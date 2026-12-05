@@ -12,12 +12,22 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr = SecretStr("")
     drive_api_key: SecretStr = SecretStr("")
     drive_folder_id: str = ""
+    # Google Drive study materials (service account). The JSON key file must live
+    # OUTSIDE the repository; only its path is configured here.
+    google_service_account_file: str = ""
+    drive_handouts_folder_id: str = ""
+    drive_midterm_folder_id: str = ""
+    drive_final_term_folder_id: str = ""
+    drive_assignments_folder_id: str = ""
     owner_number: str = ""
     bot_number: str = ""
     adapter_shared_secret: SecretStr = SecretStr("")
     master_owner_id: str = ""
     adapter_port: int = 3001
     adapter_allow: str = "send_text,send_document"
+    # Read by the Node adapter only; declared here so the shared .env is accepted.
+    adapter_debug: str = ""
+    adapter_log_level: str = ""
     database_url: str = "sqlite:///storage/study_mate.db"
     # Study materials (Day 4)
     uploads_dir: str = "storage/uploads"
@@ -31,6 +41,10 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = 25
     ask_min_score: float = 0.30
     ask_top_k: int = 4
+    # AI Chat (separate from !ask)
+    chat_history_messages: int = 10
+    chat_history_ttl_seconds: int = 1800
+    chat_max_tokens: int = 600
 
     model_config = SettingsConfigDict(env_file=".env")
 

@@ -2,7 +2,9 @@
 
 Run from the project root, for example:
     python scripts/ingest_pdf.py --file notes.pdf --title "CS101 Lecture 1" ^
-        --subject CS101 --type notes --group 1203...@g.us
+        --book-code CS101 --type handouts --group 1203...@g.us
+
+--type must be one of: handouts, midterm_files, final_term_files, assignments.
 
 The first run downloads the embedding model (about 0.44 GB).
 Use --hash-embedder only to check the pipeline quickly without that download;
@@ -21,7 +23,15 @@ def main() -> int:
     parser.add_argument("--file", required=True, type=Path)
     parser.add_argument("--title", required=True)
     parser.add_argument("--subject", default="")
-    parser.add_argument("--type", default="notes", dest="material_type")
+    parser.add_argument(
+        "--book-code", default="", help="for example CS101 (what !notes searches by)"
+    )
+    parser.add_argument(
+        "--type",
+        default="handouts",
+        dest="material_type",
+        choices=["handouts", "midterm_files", "final_term_files", "assignments"],
+    )
     parser.add_argument(
         "--group", action="append", default=[], help="repeat for several groups"
     )
@@ -57,6 +67,7 @@ def main() -> int:
             store=store,
             embedder=embedder,
             settings=settings,
+            book_code=args.book_code,
         )
     print(f"{'OK' if result.ok else 'REJECTED'} [{result.status}] {result.message}")
     if result.material_id:

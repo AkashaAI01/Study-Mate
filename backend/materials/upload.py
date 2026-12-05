@@ -8,12 +8,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.config import Settings
+from backend.materials.categories import MATERIAL_TYPES, normalize_book_code
 from backend.materials.embeddings import Embedder
 from backend.materials.pdf_reader import PdfError, chunk_pages, looks_scanned, read_pdf
 from backend.materials.retrieval import VectorStore
 from backend.models.material import Material, MaterialGroup
 
-MATERIAL_TYPES = {"notes", "assignment", "past_paper"}
 MAX_TITLE_CHARS = 120
 
 
@@ -65,8 +65,13 @@ def ingest_pdf(
     store: VectorStore,
     embedder: Embedder,
     settings: Settings,
+    book_code: str = "",
+    drive_file_id: str = "",
 ) -> IngestResult:
-    """Validate a PDF, store it safely, index it, and give the chosen groups access."""
+    """Validate a PDF, store it safely, index it, and give the chosen groups access.
+
+    `book_code` (for example CS101) is what !notes, !handouts and the other material
+    commands search by. `drive_file_id` is set only for files imported from Google Drive."""
     title = title.strip()
     if not title or len(title) > MAX_TITLE_CHARS:
         return _rejected(f"The title must be 1 to {MAX_TITLE_CHARS} characters.")
@@ -74,6 +79,13 @@ def ingest_pdf(
         return _rejected(
             f"The type must be one of: {', '.join(sorted(MATERIAL_TYPES))}."
         )
+    code = ""
+    if book_code.strip():
+        code = normalize_book_code(book_code) or ""
+        if not code:
+            return _rejected(
+                "The book code must be 2 to 20 letters, digits, '-' or '_' (for example CS101)."
+            )
     groups = sorted({g.strip() for g in group_ids if g.strip()})
     if not groups:
         return _rejected(
@@ -92,6 +104,10 @@ def ingest_pdf(
     checksum = _checksum(source)
     existing = session.scalar(select(Material).where(Material.checksum == checksum))
     if existing:
+        if code and not existing.book_code:
+            existing.book_code = code
+        if drive_file_id and not existing.drive_file_id:
+            existing.drive_file_id = drive_file_id
         map_to_groups(session, existing.id, groups)
         return IngestResult(
             True,
@@ -115,6 +131,8 @@ def ingest_pdf(
         title=title,
         subject=subject.strip(),
         material_type=material_type,
+        book_code=code,
+        drive_file_id=drive_file_id,
         original_name=source.name[:200],
         stored_name=stored_name,
         checksum=checksum,

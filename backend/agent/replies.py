@@ -31,9 +31,11 @@ def help_text(name: str) -> str:
         "📚 *Everyone*\n"
         "• *!help* — show this menu\n"
         "• *!status* — see this group's settings\n"
-        "• *!notes* — browse study notes\n"
-        "• *!assignment* — browse assignments\n"
-        "• *!papers* — browse past papers\n"
+        "• *!notes <book code>* — pick Handouts, Midterm or Final Term files (e.g. !notes CS101)\n"
+        "• *!handouts <book code>* — handouts\n"
+        "• *!midterm files <book code>* — midterm files\n"
+        "• *!finalterm files <book code>* — final term files\n"
+        "• *!assignments <book code>* — assignments\n"
         "• *!ask <question>* — ask a question from this group's notes\n\n"
         "🛡️ *Group admins*\n"
         "• *!sticker on / off* — delete stickers and GIFs and warn the sender, or allow them\n"
@@ -44,7 +46,8 @@ def help_text(name: str) -> str:
         "• *!resetwarn @member* — clear a member's warnings\n\n"
         "👑 *Owner only*\n"
         f"• *!{low} on / off* — switch me on or off in this group\n"
-        "• *!ask on / off* — switch question answering on or off\n\n"
+        "• *!ask on / off* — switch question answering on or off\n"
+        "• *!chat on / off* — switch AI Chat on or off (owner and admins can chat with me)\n\n"
         f"{MISTAKES_NOTE}"
     )
 
@@ -64,7 +67,12 @@ def already(name: str, on: bool) -> str:
 
 
 def status(
-    name: str, ask_on: bool, sticker_on: bool, gstatus_on: bool, bot_admin: bool
+    name: str,
+    ask_on: bool,
+    sticker_on: bool,
+    gstatus_on: bool,
+    bot_admin: bool,
+    chat_on: bool = False,
 ) -> str:
     def rule(flag: bool) -> str:
         return "🛡️ ON (deleted and warned)" if flag else "✅ OFF (allowed)"
@@ -73,6 +81,7 @@ def status(
         f"📊 *{name} status*\n"
         f"• {name}: ✅ ON\n"
         f"• Questions (!ask): {'✅ ON' if ask_on else '⏸️ OFF'}\n"
+        f"• AI Chat: {'✅ ON' if chat_on else '⏸️ OFF'}\n"
         f"• Stickers and GIFs: {rule(sticker_on)}\n"
         f"• Group status posts: {rule(gstatus_on)}\n"
         f"• I am a group admin: {'✅ yes' if bot_admin else '❌ no (I need it to delete or remove)'}"
@@ -169,47 +178,48 @@ def trouble() -> str:
     return "⚠️ I'm having trouble right now. Please try again in a moment. 🙏"
 
 
-# --- library -----------------------------------------------------------------
-LIBRARY_LABELS = {
-    "notes": ("📚", "Study notes", "No notes have been added to this group yet."),
-    "assignment": (
-        "📝",
-        "Assignments",
-        "No assignments have been added to this group yet.",
-    ),
-    "papers": (
-        "📄",
-        "Past papers",
-        "No past papers have been added to this group yet.",
-    ),
-}
+# --- study materials -----------------------------------------------------------
+NOTES_MENU_LINES = ("1. Handouts", "2. Midterm Files", "3. Final Term Files")
 
 
-def library_empty(command: str) -> str:
-    icon, _, empty = LIBRARY_LABELS[command]
-    return f"{icon} {empty}"
+def notes_menu(book_code: str, minutes: int) -> str:
+    return (
+        f"📚 *Study Material Menu* — {book_code}\n\n"
+        + "\n".join(NOTES_MENU_LINES)
+        + f"\n\nReply with *1*, *2* or *3* within {minutes} minutes."
+    )
 
 
-def library_list(
-    command: str, items: list[tuple[str, str, int]], hidden: int = 0
-) -> str:
-    icon, label, _ = LIBRARY_LABELS[command]
-    lines = [f"{icon} *{label}* ({len(items) + hidden})", ""]
-    for number, (title, subject, pages) in enumerate(items, start=1):
-        extra = f" · {subject}" if subject else ""
-        lines.append(f"{number}. {title}{extra} · {pages} pages")
-    if hidden:
-        lines.append(f"… and {hidden} more. Search with *!{command} <words>*.")
-    example = 1 if len(items) + hidden == 1 else 2
-    lines += [
-        "",
-        f"Send *!{command} {example}* to get file number {example}, or *!{command} <words>* to search.",
-    ]
-    return "\n".join(lines)
+def notes_usage() -> str:
+    return "💡 Write the book code after the command, for example:\n*!notes CS101*"
 
 
-def library_no_match(command: str) -> str:
-    return f"🔎 I couldn't find a match. Send *!{command}* to see the full list."
+def material_usage(command: str) -> str:
+    examples = {
+        "handouts": "!handouts CS101",
+        "midterm": "!midterm files CS101",
+        "finalterm": "!finalterm files CS101",
+        "assignments": "!assignments CS101",
+    }
+    return f"💡 Write the book code like this:\n*{examples[command]}*"
+
+
+def invalid_book_code() -> str:
+    return (
+        "⚠️ That doesn't look like a book code. "
+        "Use letters and numbers only, for example *CS101*."
+    )
+
+
+def materials_missing(label: str, book_code: str) -> str:
+    return (
+        f"🔎 I couldn't find any *{label}* for *{book_code}* in this group yet.\n"
+        "Check the book code, or ask an admin to add them."
+    )
+
+
+def materials_more(hidden: int) -> str:
+    return f"… and {hidden} more file{'s' if hidden != 1 else ''}. Ask an admin if you need them."
 
 
 def library_sending(title: str) -> str:
@@ -218,3 +228,28 @@ def library_sending(title: str) -> str:
 
 def library_failed() -> str:
     return "⚠️ I couldn't send that file right now. Please try again in a moment."
+
+
+# --- AK AI Chat ---------------------------------------------------------------------
+def chat_on() -> str:
+    return (
+        "✅ *AI Chat is now ON* in this group.\n"
+        "My owner and the group admins can now chat with me normally. "
+        "Everyone else can still use my commands. 💬"
+    )
+
+
+def chat_off() -> str:
+    return "⏸️ *AI Chat is now OFF* in this group."
+
+
+def chat_already(on: bool) -> str:
+    return f"ℹ️ AI Chat is already {'ON' if on else 'OFF'} in this group."
+
+
+def chat_usage() -> str:
+    return "💡 Use *!chat on* or *!chat off*."
+
+
+def chat_too_long(limit: int) -> str:
+    return f"✂️ Please keep your message under {limit} characters."

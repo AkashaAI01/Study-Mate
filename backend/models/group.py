@@ -20,6 +20,7 @@ class GroupSetting(Base):
     sticker_protection: Mapped[bool] = mapped_column(Boolean, default=False)
     group_status_protection: Mapped[bool] = mapped_column(Boolean, default=False)
     ask_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    chat_enabled: Mapped[bool] = mapped_column(Boolean, default=False)  # AK AI Chat
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )

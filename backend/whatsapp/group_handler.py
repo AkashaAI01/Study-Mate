@@ -8,12 +8,19 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.agent import replies
 from backend.agent.academic_qa import QAService
-from backend.agent.prompts import MAX_QUESTION_CHARS
+from backend.agent.chat import ChatService
+from backend.agent.prompts import MAX_CHAT_CHARS, MAX_QUESTION_CHARS
 from backend.config import Settings
 from backend.core.logging import mask_id
+from backend.core.pending import (
+    MENU_TTL_SECONDS,
+    PendingSelections,
+    RecentMessageIds,
+)
 from backend.core.permissions import AdminChecker, is_owner
 from backend.core.rate_limit import SlidingWindowLimiter
 from backend.database import session_scope
+from backend.materials.categories import CATEGORY_LABELS, MENU_CHOICES
 from backend.services import group_service, material_service
 from backend.services.material_service import MaterialInfo
 from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
@@ -29,6 +36,8 @@ MAX_LIST_ITEMS = 30
 ASK_PER_USER_PER_MINUTE = 3
 ASK_PER_GROUP_PER_MINUTE = 10
 FILES_PER_USER_PER_MINUTE = 3
+CHAT_PER_USER_PER_MINUTE = 6
+MAX_FILES_PER_REQUEST = 5  # one request never floods the group with files
 
 # Which setting column each rule uses, how its warning is worded, and its label.
 RULES = {
@@ -79,7 +88,7 @@ def parse_command(text: str, agent_name: str) -> Command | None:
             return None
         name, words = words[1].lower(), words[1:]
     # Compact forms: !stickeron, !stickeroff, !groupstatuson, !akon, !botoff, !askon
-    match = re.fullmatch(r"(sticker|groupstatus|ak|bot|ask)(on|off|start|stop)", name)
+    match = re.fullmatch(r"(sticker|groupstatus|ak|bot|ask|chat)(on|off|start|stop)", name)
     if match:
         return Command(_canonical(match.group(1), agent_name), (match.group(2),))
     return Command(_canonical(name, agent_name), tuple(w.lower() for w in words[1:]))
@@ -114,6 +123,9 @@ class GroupHandler:
         session_factory: sessionmaker,
         admins: AdminChecker,
         qa: QAService,
+        chat: ChatService | None = None,
+        pending: PendingSelections | None = None,
+        recent: RecentMessageIds | None = None,
     ):
         self._adapter = adapter
         self._settings = settings
@@ -127,6 +139,10 @@ class GroupHandler:
         self._ask_user = SlidingWindowLimiter(ASK_PER_USER_PER_MINUTE, 60)
         self._ask_group = SlidingWindowLimiter(ASK_PER_GROUP_PER_MINUTE, 60)
         self._files_user = SlidingWindowLimiter(FILES_PER_USER_PER_MINUTE, 60)
+        self._chat = chat  # AK AI Chat; None means the feature is not available
+        self._chat_user = SlidingWindowLimiter(CHAT_PER_USER_PER_MINUTE, 60)
+        self._pending = pending or PendingSelections()  # !notes menus waiting for 1/2/3
+        self._recent = recent or RecentMessageIds()  # duplicate protection
 
     # -- small helpers ------------------------------------------------
     @property
@@ -216,7 +232,7 @@ class GroupHandler:
             elif event.message_type == "group_status":
                 self._enforce(event, session, "groupstatus")
             elif command is None:
-                self._maybe_greet(event, text)
+                deferred = self._plain_message(event, text, session)
             else:
                 handler = {
                     "help": self._help,
@@ -229,9 +245,13 @@ class GroupHandler:
                     "open": self._open_close,
                     "close": self._open_close,
                     "ask": self._ask,
-                    "notes": self._library,
-                    "assignment": self._library,
-                    "papers": self._library,
+                    "chat": self._chat_switch,
+                    "notes": self._notes_menu,
+                    "handouts": self._material_command,
+                    "midterm": self._material_command,
+                    "finalterm": self._material_command,
+                    "assignments": self._material_command,
+                    "assignment": self._material_command,
                 }.get(command.name)
                 if handler:
                     deferred = handler(event, command, session)
@@ -297,6 +317,7 @@ class GroupHandler:
                 bool(setting.sticker_protection),
                 bool(setting.group_status_protection),
                 self._admins.bot_is_admin(event.chat_id),
+                bool(setting.chat_enabled),
             ),
         )
 
@@ -585,50 +606,151 @@ class GroupHandler:
         else:
             self._say(event, replies.trouble(), notice=True)
 
-    # -- notes, assignments, past papers ----------------------------------------
-    def _library(
+    # -- AK AI Chat -----------------------------------------------------------
+    def _member_key(self, event: IncomingEvent) -> str:
+        return self._admins.member_key(event.chat_id, self._sender_ids(event))
+
+    def _chat_switch(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> None:
+        """!chat on / !chat off. Only the Master Owner, and only for this group."""
+        if not self._is_owner(event):
+            self._say(event, replies.ONLY_OWNER)
+            return
+        action = command.args[0] if len(command.args) == 1 else ""
+        if action not in ON_WORDS | OFF_WORDS:
+            self._say(event, replies.chat_usage())
+            return
+        setting = group_service.get_setting(session, event.chat_id)
+        turning_on = action in ON_WORDS
+        if bool(setting.chat_enabled) == turning_on:
+            self._ack(event, replies.chat_already(turning_on))
+            return
+        setting.chat_enabled = turning_on
+        group_service.log_audit(
+            session,
+            event.chat_id,
+            self._actor(event),
+            f"chat_{'on' if turning_on else 'off'}",
+        )
+        self._ack(event, replies.chat_on() if turning_on else replies.chat_off())
+
+    def _plain_message(
+        self, event: IncomingEvent, text: str, session: Session
+    ) -> Deferred:
+        """An ordinary message (not a command): a reply to the !notes menu, an AI Chat
+        message from the owner or an admin, or just a greeting if AK is called."""
+        if event.message_type == "text" and text:
+            message_key = (
+                f"{event.chat_id}:{event.provider_message_id}"
+                if event.provider_message_id
+                else None
+            )
+            if self._recent.already_seen(message_key):
+                return None  # WhatsApp delivered this message twice
+            member = self._member_key(event)
+            if text in MENU_CHOICES and self._pending.has(event.chat_id, member):
+                book_code = self._pending.take(event.chat_id, member)
+                if book_code:
+                    return self._fetch_materials(
+                        event, session, MENU_CHOICES[text], book_code
+                    )
+            setting = group_service.get_setting(session, event.chat_id)
+            if setting.chat_enabled and self._chat and self._may_manage(event):
+                return self._chat_reply(event, text, member)
+        self._maybe_greet(event, text)
+        return None
+
+    def _chat_reply(self, event: IncomingEvent, text: str, member: str) -> Deferred:
+        if len(text) > MAX_CHAT_CHARS:
+            self._say(event, replies.chat_too_long(MAX_CHAT_CHARS))
+            return None
+        key = f"{event.chat_id}:{member}"
+        if not self._chat_user.allow(key):
+            self._say(event, replies.SLOW_DOWN)
+            return None
+        return lambda: self._finish_chat(event, key, text)
+
+    def _finish_chat(self, event: IncomingEvent, key: str, text: str) -> None:
+        result = self._chat.reply(key, text)  # the slow part: waits for the AI model
+        if result.status == "replied":
+            self._say(event, result.text, notice=True)
+        else:
+            self._say(event, replies.trouble(), notice=True)
+
+    # -- study materials ---------------------------------------------------------
+    @staticmethod
+    def _book_code_args(command: Command) -> tuple[str, ...]:
+        """'!midterm files CS101' and '!midterm CS101' both mean the code CS101."""
+        args = command.args
+        if command.name in {"midterm", "finalterm"} and args and args[0] == "files":
+            args = args[1:]
+        return args
+
+    def _notes_menu(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> None:
+        """!notes <book code>: show the numbered menu and remember who must answer it."""
+        args = self._book_code_args(command)
+        if len(args) != 1:
+            self._say(event, replies.notes_usage())
+            return
+        code = material_service.normalize_book_code(args[0])
+        if code is None:
+            self._say(event, replies.invalid_book_code())
+            return
+        self._pending.set(event.chat_id, self._member_key(event), code)
+        self._say(event, replies.notes_menu(code, MENU_TTL_SECONDS // 60))
+
+    def _material_command(
         self, event: IncomingEvent, command: Command, session: Session
     ) -> Deferred:
-        kind = command.name
+        """!handouts / !midterm files / !finalterm files / !assignments <book code>."""
+        args = self._book_code_args(command)
+        if len(args) != 1:
+            usage = "assignments" if command.name == "assignment" else command.name
+            self._say(event, replies.material_usage(usage))
+            return None
+        code = material_service.normalize_book_code(args[0])
+        if code is None:
+            self._say(event, replies.invalid_book_code())
+            return None
+        category = material_service.COMMAND_CATEGORY[command.name]
+        return self._fetch_materials(event, session, category, code)
+
+    def _fetch_materials(
+        self, event: IncomingEvent, session: Session, category: str, book_code: str
+    ) -> Deferred:
+        """Find this category + book code among the files THIS group may see, then send them."""
+        label = CATEGORY_LABELS[category]
         items = material_service.list_materials(
-            session, event.chat_id, material_service.TYPE_BY_COMMAND[kind]
+            session, event.chat_id, category, book_code
         )
         if not items:
-            self._say(event, replies.library_empty(kind))
-            return None
-        rest = rest_of_command(event.text or "")
-        if not rest:
-            shown = items[:MAX_LIST_ITEMS]
-            rows = [(i.title, i.subject, i.pages) for i in shown]
-            self._say(
-                event, replies.library_list(kind, rows, hidden=len(items) - len(shown))
-            )
-            return None
-
-        matches = material_service.pick(items, rest)
-        if not matches:
-            self._say(event, replies.library_no_match(kind))
-            return None
-        if len(matches) > 1:
-            rows = [(i.title, i.subject, i.pages) for i in matches[:MAX_LIST_ITEMS]]
-            self._say(
-                event,
-                replies.library_list(kind, rows)
-                + "\n\n💡 Be more specific to get one file.",
-            )
+            self._say(event, replies.materials_missing(label, book_code))
             return None
         if not self._files_user.allow(f"{event.chat_id}:{self._actor(event)}"):
             self._say(event, replies.SLOW_DOWN)
             return None
-        chosen = matches[0]
-        return lambda: self._send_file(event, chosen)
+        shown = items[:MAX_FILES_PER_REQUEST]
+        hidden = len(items) - len(shown)
+        return lambda: self._send_files(event, shown, hidden)
 
-    def _send_file(self, event: IncomingEvent, material: MaterialInfo) -> None:
+    def _send_files(
+        self, event: IncomingEvent, materials: list[MaterialInfo], hidden: int
+    ) -> None:
+        for material in materials:
+            if not self._send_file(event, material):
+                return  # stop at the first failure instead of repeating the error
+        if hidden:
+            self._say(event, replies.materials_more(hidden), notice=True)
+
+    def _send_file(self, event: IncomingEvent, material: MaterialInfo) -> bool:
         path = Path(self._settings.uploads_dir).resolve() / material.stored_name
         if not path.is_file():
             logger.error("material %s is missing on disk", material.id)
             self._say(event, replies.library_failed(), notice=True)
-            return
+            return False
         try:
             self._adapter.send_document(
                 event.chat_id,
@@ -639,3 +761,5 @@ class GroupHandler:
         except AdapterError as err:
             logger.warning("library: could not send file: %s", err)
             self._say(event, replies.library_failed(), notice=True)
+            return False
+        return True

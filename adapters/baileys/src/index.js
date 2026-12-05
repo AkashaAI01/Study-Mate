@@ -26,6 +26,11 @@ const AUTH_DIR = path.join(HERE, "..", "auth");
 const FILES_DIR = path.resolve(HERE, "..", "..", "..", "storage", "uploads");
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 
+// Optional diagnostics (both off by default): ADAPTER_DEBUG=1 prints one line for every
+// WhatsApp message that arrives (never its text); ADAPTER_LOG_LEVEL=warn shows Baileys errors.
+const DEBUG = process.env.ADAPTER_DEBUG === "1";
+const LOG_LEVEL = process.env.ADAPTER_LOG_LEVEL || "silent";
+
 const RECONNECT_DELAY_MS = 5000;
 const DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 
@@ -98,7 +103,7 @@ async function start() {
   const sock = makeWASocket({
     version,
     auth: state,
-    logger: P({ level: "silent" }),
+    logger: P({ level: LOG_LEVEL }),
     printQRInTerminal: false,
   });
   currentSock = sock;
@@ -129,6 +134,15 @@ async function start() {
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
+    if (DEBUG) {
+      for (const msg of messages) {
+        console.log(
+          `[adapter:debug] upsert type=${type} fromMe=${Boolean(msg.key?.fromMe)} ` +
+            `chat=${maskId(msg.key?.remoteJid)} hasContent=${Boolean(msg.message)} ` +
+            `stub=${msg.messageStubType ?? "none"}`
+        );
+      }
+    }
     if (type !== "notify") return;
     for (const msg of messages) {
       const event = normalizeMessage(msg);

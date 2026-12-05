@@ -9,6 +9,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.agent.academic_qa import QAService
+from backend.agent.chat import ChatHistory, ChatService
 from backend.agent.llm import LLMResult
 from backend.config import Settings
 from backend.database import init_db, session_scope
@@ -123,10 +124,19 @@ class Stack:
         self.embedder = HashingEmbedder()
         self.llm = FakeLLM()
         self.qa = QAService(self.store, self.embedder, self.llm, "AK", 0.2, 4)
-        self.router = build_router(self.adapter, self.settings, self.sessions, self.qa)
+        self.chat_llm = FakeLLM("Hello! How can I help you today?")  # AI Chat's own fake model
+        self.chat = ChatService(self.chat_llm, "AK", ChatHistory(10, 1800))
+        self.router = build_router(
+            self.adapter, self.settings, self.sessions, self.qa, self.chat
+        )
 
     def add_material(
-        self, pages, title="Biology 1", groups=(GROUP,), material_type="notes"
+        self,
+        pages,
+        title="Biology 1",
+        groups=(GROUP,),
+        material_type="handouts",
+        book_code="BIO101",
     ):
         """Put a real PDF into the library, exactly as scripts/ingest_pdf.py would."""
         path = make_pdf(self.tmp / f"{uuid.uuid4().hex}.pdf", pages)
@@ -136,6 +146,7 @@ class Stack:
                 title=title,
                 subject="BIO",
                 material_type=material_type,
+                book_code=book_code,
                 group_ids=list(groups),
                 uploader="owner",
                 session=session,

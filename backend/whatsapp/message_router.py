@@ -4,6 +4,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.agent import replies
 from backend.agent.academic_qa import QAService
+from backend.agent.chat import ChatService
 from backend.config import Settings
 from backend.core.logging import mask_id
 from backend.core.permissions import AdminChecker, is_owner
@@ -74,6 +75,7 @@ def build_router(
     settings: Settings,
     session_factory: sessionmaker,
     qa: QAService,
+    chat: ChatService | None = None,
 ) -> MessageRouter:
     """Wire the router together. The webhook and the tests both use this."""
     limiter = SlidingWindowLimiter(MAX_REPLIES_PER_CHAT_PER_MINUTE, window_seconds=60)
@@ -82,6 +84,6 @@ def build_router(
     )
     admins = AdminChecker(adapter)
     groups = GroupHandler(
-        adapter, settings, limiter, notice_limiter, session_factory, admins, qa
+        adapter, settings, limiter, notice_limiter, session_factory, admins, qa, chat
     )
     return MessageRouter(adapter, settings, limiter, groups)

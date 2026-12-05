@@ -25,3 +25,10 @@ storage/
 auth/
 node_modules/
 legacy/
+secrets/
+
+# Google credentials: never commit these
+*service-account*.json
+*service_account*.json
+credentials.json
+google-credentials/

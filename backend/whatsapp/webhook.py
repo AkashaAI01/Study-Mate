@@ -1,11 +1,12 @@
 import hmac
 import logging
-from functools import lru_cache
+import threading
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 
 from backend.agent.academic_qa import QAService
+from backend.agent.chat import ChatHistory, ChatService
 from backend.agent.llm import GroqGateway
 from backend.config import settings
 from backend.core.logging import mask_id
@@ -21,10 +22,24 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/webhook", tags=["webhook"])
 
 
-@lru_cache
+_router: MessageRouter | None = None
+_router_lock = threading.Lock()
+
+
 def get_message_router() -> MessageRouter:
     """One shared router, so rate-limit counters survive between requests.
-    Tests replace this with a router that uses the FakeAdapter."""
+    Tests replace this with a router that uses the FakeAdapter.
+
+    The lock matters: several events can arrive at the same moment right after a
+    start, and ChromaDB fails if two requests open its folder at the same time."""
+    global _router
+    with _router_lock:
+        if _router is None:
+            _router = _create_message_router()
+        return _router
+
+
+def _create_message_router() -> MessageRouter:
     adapter = BaileysAdapter(
         base_url=f"http://127.0.0.1:{settings.adapter_port}",
         secret=settings.adapter_shared_secret.get_secret_value(),
@@ -43,7 +58,15 @@ def get_message_router() -> MessageRouter:
         min_score=settings.ask_min_score,
         top_k=settings.ask_top_k,
     )
-    return build_router(adapter, settings, SessionLocal, qa)
+    chat = ChatService(  # reuses the SAME GroqGateway as !ask
+        llm=llm,
+        agent_name=settings.agent_name,
+        history=ChatHistory(
+            settings.chat_history_messages, settings.chat_history_ttl_seconds
+        ),
+        max_tokens=settings.chat_max_tokens,
+    )
+    return build_router(adapter, settings, SessionLocal, qa, chat)
 
 
 def verify_adapter_secret(x_adapter_secret: str | None = Header(default=None)) -> None:
