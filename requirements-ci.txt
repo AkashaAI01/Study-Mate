@@ -6,3 +6,5 @@ pydantic-settings
 sqlalchemy
 pytest
 ruff
+
+APScheduler==3.11.3
