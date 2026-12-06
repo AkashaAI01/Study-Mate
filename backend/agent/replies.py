@@ -38,12 +38,14 @@ def help_text(name: str) -> str:
         "• *!assignments <book code>* — assignments\n"
         "• *!ask <book code> <question>* — ask from the library notes (e.g. !ask CS301 what is a pointer?)\n\n"
         "🛡️ *Group admins*\n"
-        "• *!sticker on / off* — delete stickers and GIFs and warn the sender, or allow them\n"
+        "• *!sticker on / off* — delete stickers and GIFs, warn the sender, and remove them after 5 warnings\n"
         "• *!groupstatus on / off* — the same for group status posts\n"
         "• *!kick @member* — remove a member (mention them or reply to their message)\n"
         "• *!add 923001234567* — add a member by phone number, with the country code\n"
         "• *!close / !open* — only admins can write / everyone can write\n"
-        "• *!resetwarn @member* — clear a member's warnings\n\n"
+        "• *!resetwarn @member* — clear a member's warnings\n"
+        "• *!grouptimer on / off / status / close 23:00 / open 07:00* — close and open the group daily\n"
+        "• *!tagall <text>* — send an IMPORTANT announcement that notifies everyone\n\n"
         "👑 *Owner only*\n"
         f"• *!{low} on / off* — switch me on or off in this group\n"
         "• *!ask on / off* — switch question answering on or off\n"
@@ -301,3 +303,110 @@ def ask_still_reading(count: int) -> str:
         f"ℹ️ I'm still reading {count} more file{'s' if count != 1 else ''} for this "
         "book. Ask again in a few minutes for a fuller answer."
     )
+
+
+# --- sticker auto-kick -----------------------------------------------------------------
+def autokick_done(who: str, limit: int) -> str:
+    return (
+        f"🚨 @{who} has been removed from the group after {limit} warnings "
+        "for sending stickers or GIFs. Please follow the group rules."
+    )
+
+
+def autokick_failed(who: str, limit: int, admins: list[str]) -> str:
+    tags = " ".join(f"@{a}" for a in admins)
+    return (
+        f"⚠️ @{who} reached {limit} warnings for stickers or GIFs, but I could not "
+        f"remove them. {tags}\nPlease remove them by hand. "
+        "(I need to be a group admin, and WhatsApp must allow it.)"
+    )
+
+
+# --- daily group timer ----------------------------------------------------------------
+def timer_usage() -> str:
+    return (
+        "⏰ *Group timer*\n"
+        "• *!grouptimer on* / *off*\n"
+        "• *!grouptimer status*\n"
+        "• *!grouptimer close 23:00* — daily closing time\n"
+        "• *!grouptimer open 07:00* — daily opening time\n"
+        "Times are 24-hour, Pakistan time."
+    )
+
+
+def timer_same_time() -> str:
+    return "⚠️ The closing and opening times must be different."
+
+
+def timer_on(close: str, open_: str, bot_admin: bool) -> str:
+    text = (
+        f"✅ *Group timer is ON.*\nThe group closes every day at *{close}* and opens at "
+        f"*{open_}* (Pakistan time). It takes effect at the next scheduled time."
+    )
+    if not bot_admin:
+        text += "\n⚠️ I'm not a group admin yet, so I can't open or close the group. Please make me an admin."
+    return text
+
+
+def timer_off() -> str:
+    return "⏸️ *Group timer is OFF.* The group will no longer open or close by itself."
+
+
+def timer_time_set(kind: str, value: str, enabled: bool) -> str:
+    word = "closes" if kind == "close" else "opens"
+    text = f"✅ The group now {word} every day at *{value}* (Pakistan time)."
+    if not enabled:
+        text += "\nThe timer is OFF. Use *!grouptimer on* to start it."
+    return text
+
+
+def timer_status(
+    enabled: bool, close: str, open_: str, now_text: str, bot_admin: bool
+) -> str:
+    return (
+        "⏰ *Group timer*\n"
+        f"• Timer: {'✅ ON' if enabled else '⏸️ OFF'}\n"
+        f"• Closes daily at: *{close}*\n"
+        f"• Opens daily at: *{open_}*\n"
+        f"• Time zone: Asia/Karachi (now {now_text})\n"
+        f"• I am a group admin: {'yes' if bot_admin else 'no (needed to open/close)'}"
+    )
+
+
+def timer_closed_notice() -> str:
+    return "🔒 It's closing time. The group is now closed (only admins can write). It will open again in the morning."
+
+
+def timer_opened_notice() -> str:
+    return "🔓 Good morning! The group is now open. Everyone can send messages."
+
+
+def timer_failed(admins: list[str], closing: bool) -> str:
+    tags = " ".join(f"@{a}" for a in admins)
+    action = "close" if closing else "open"
+    return (
+        f"⚠️ {tags}\nI could not {action} the group automatically. "
+        f"Please {action} it by hand, and check that I am a group admin."
+    ).strip()
+
+
+# --- !tagall ----------------------------------------------------------------------------
+def tagall_usage() -> str:
+    return "💡 Write your announcement after the command, for example:\n*!tagall Class starts at 9 tomorrow*"
+
+
+def tagall_too_long(limit: int) -> str:
+    return f"✂️ Please keep the announcement under {limit} characters."
+
+
+def tagall_wait() -> str:
+    return "⏳ An announcement was just sent. Please wait a minute before sending another."
+
+
+def tagall_failed() -> str:
+    return "⚠️ I could not send the announcement. Please try again in a moment."
+
+
+def announcement(text: str) -> str:
+    """Only the bold heading and the admin's own text are visible."""
+    return f"*IMPORTANT Announcement*\n\n{text}"

@@ -125,5 +125,57 @@ python scripts/reset_material_categories.py            # dry run: only reports
 python scripts/reset_material_categories.py --apply    # backs up the database first, then deletes
 ```
 
-`!ask` still answers from PDFs added with `scripts/ingest_pdf.py` (those still use the
-per-group list); the material commands above do not.
+### `!ask` (questions) also reads Google Drive
+
+`!ask <book code> <question>`, for example `!ask CS301 what is a pointer?` (still switched on
+per group by the owner with `!ask on`).
+
+* AK reads the **handouts, midterm and final term** PDFs of that book code from Drive. The
+  first question about a book reads its PDFs (it says so, and it can take a minute); later
+  questions reuse what was read. If a file is replaced in Drive it is read again.
+* The answer shows the file name and page. If the notes do not contain the answer, AK says so.
+* **Assignments are never used to answer**, so AK does not give out assignment solutions.
+* Scanned PDFs (pictures with no text) cannot be read; AK says so. `!handouts CS301` still sends them.
+* If Drive is not set up, `!ask <question>` keeps using PDFs added by hand with
+  `scripts/ingest_pdf.py` (the old per-group list).
+
+
+## Sticker protection (auto-remove after 5 warnings)
+
+`!sticker on` (admins) deletes every sticker and GIF in the group and warns the sender. Warnings
+are counted **per member, per group**. The **5th warning removes the member** and the group is told
+why. Admins and the owner are never warned or removed. `!resetwarn @member` clears a member's count.
+
+* AK must be a group admin to delete and remove. If WhatsApp refuses the removal, AK tags the
+  group admins asking them to remove the member by hand, and tries again on the member's next sticker.
+* Group status posts (`!groupstatus on`) keep the old behaviour: warn up to 3, no automatic removal.
+
+## Group timer (daily close and open)
+
+Owner and group admins, per group, Pakistan time (`Asia/Karachi`):
+
+| Command | What it does |
+|---|---|
+| `!grouptimer on` / `off` | Switch the timer on or off |
+| `!grouptimer status` | Show the settings |
+| `!grouptimer close 23:00` | Daily closing time (24-hour) |
+| `!grouptimer open 07:00` | Daily opening time |
+
+* Defaults are 23:00 and 07:00. Settings are saved in the database and survive restarts.
+* A background scheduler checks every minute (APScheduler). It closes or opens a group when the
+  group's state differs from what it should be, so a restart or a missed minute never skips a
+  close or open, and a manual `!open` during the night is respected until the next scheduled change.
+* Switching the timer on, or changing a time, never opens or closes the group immediately.
+* AK must be a group admin. If closing or opening fails 3 times, AK tags the admins once.
+* `!close` and `!open` still work as before. Set `SCHEDULER_ENABLED=false` in `.env` to switch the scheduler off.
+* On Windows the time-zone data comes from the `tzdata` package (already in `requirements.txt`).
+
+## Announcements: `!tagall <text>`
+
+Owner and group admins. AK posts a bold **IMPORTANT Announcement** heading and your text
+exactly as written, and notifies **every member except itself** through hidden mentions: no
+names or phone numbers appear. One announcement per group per minute, up to 3,900 characters.
+
+This needs the adapter restarted after updating (`adapters/baileys/src/actions.js` changed).
+Hidden mentions are supported by the Baileys library; whether WhatsApp rings every member's
+phone can only be confirmed by trying it in a real group.

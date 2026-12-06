@@ -21,6 +21,12 @@ class GroupSetting(Base):
     group_status_protection: Mapped[bool] = mapped_column(Boolean, default=False)
     ask_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     chat_enabled: Mapped[bool] = mapped_column(Boolean, default=False)  # AK AI Chat
+    # Daily group timer (times are 24-hour HH:MM in Asia/Karachi)
+    timer_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    timer_close: Mapped[str] = mapped_column(String, default="23:00")
+    timer_open: Mapped[str] = mapped_column(String, default="07:00")
+    timer_phase: Mapped[str] = mapped_column(String, default="")  # last applied: closed/open
+    timer_failures: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )

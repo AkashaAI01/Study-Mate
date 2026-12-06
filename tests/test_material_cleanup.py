@@ -102,6 +102,13 @@ def test_starting_the_new_code_adds_the_new_columns_without_losing_data(old_db):
             text("SELECT chat_enabled, ask_enabled FROM group_settings")
         ).one()
         assert tuple(row) == (0, 1)  # AI Chat starts OFF; the old setting is kept
+        timer = session.execute(
+            text(
+                "SELECT timer_enabled, timer_close, timer_open, timer_phase, timer_failures "
+                "FROM group_settings"
+            )
+        ).one()
+        assert tuple(timer) == (0, "23:00", "07:00", "", 0)  # the timer starts OFF
 
 
 def test_the_foreign_key_is_found(old_db):

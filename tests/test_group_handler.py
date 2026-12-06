@@ -155,7 +155,7 @@ def test_sticker_on_deletes_and_warns_the_sender():
     enable(stack, sticker=True)
     stack.sticker(provider_message_id="STK1")
     assert stack.adapter.deleted == [(GROUP, "STK1", STUDENT_LID)]
-    assert "Warning 1/3" in stack.replies[0]
+    assert "Warning 1/5" in stack.replies[0]  # stickers: 5 warnings
     assert stack.adapter.sent_mentions[0] == [STUDENT_LID]
     assert warnings_of(stack) == 1
 
@@ -167,14 +167,17 @@ def test_gifs_are_treated_like_stickers():
     assert stack.adapter.deleted[0][1] == "GIF1"
 
 
-def test_third_warning_alerts_the_admins_and_does_not_remove_anyone():
+def test_group_status_posts_still_stop_at_three_warnings_without_removing_anyone():
     stack = Stack()
-    enable(stack, sticker=True)
+    enable(stack)
+    stack.as_admin("!groupstatus on")
+    stack.adapter.sent.clear()
     for _ in range(WARNING_LIMIT):
-        stack.sticker()
+        group_status(stack)
     assert len(stack.adapter.deleted) == 3
     assert "Warning 3/3" in stack.replies[2]
     assert "Admins, you can decide" in stack.replies[3]
+    assert stack.adapter.removed == []  # only the sticker rule removes people
 
 
 def test_admins_and_the_owner_may_send_stickers():
@@ -290,17 +293,16 @@ def test_status_shows_the_group_settings():
     assert "group admin: ✅ yes" in stack.replies[0]
 
 
-def test_mention_reply_and_name_call_get_a_short_greeting_when_on():
+def test_tagging_replying_to_or_calling_ak_no_longer_sends_a_greeting():
     stack = Stack()
     enable(stack)
-    stack.send("@AK hi", mentioned_ids=["777888999@lid"])
-    stack.send("thanks", quoted_sender_id=ADMIN_LID.replace("555666777", "777888999"))
-    stack.send("AK, what is RAG?")
-    assert len(stack.replies) == 3 and "*!help*" in stack.replies[0]
+    stack.send("@AK hi", mentioned_ids=["777888999@lid"])  # a tag
+    stack.send("thanks", quoted_sender_id=ADMIN_LID.replace("555666777", "777888999"))  # a reply to AK
+    stack.send("AK, what is RAG?")  # the name
     stack.send("anyone did the assignment?")
-    stack.send("akhir kab tak submit karna hai?")
     stack.send("@Ali hi", mentioned_ids=["923111111111@s.whatsapp.net"])
-    assert len(stack.replies) == 3
+    assert stack.replies == []  # silence: no greeting, and AI Chat is off here
+    assert stack.chat_llm.calls == []
 
 
 def test_old_slash_commands_and_unknown_commands_are_ignored():

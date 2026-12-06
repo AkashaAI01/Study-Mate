@@ -1,8 +1,11 @@
 import pytest
 
+from backend.config import settings
 from backend.main import app
 from backend.whatsapp.webhook import get_message_router
 from tests.helpers import Stack
+
+settings.scheduler_enabled = False  # tests must never start the real timer scheduler
 
 
 @pytest.fixture(autouse=True)

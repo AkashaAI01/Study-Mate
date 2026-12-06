@@ -14,9 +14,16 @@ class WhatsAppAdapter(ABC):
 
     @abstractmethod
     def send_text(
-        self, chat_id: str, text: str, mentions: list[str] | None = None
+        self,
+        chat_id: str,
+        text: str,
+        mentions: list[str] | None = None,
+        hidden_mentions: list[str] | None = None,
     ) -> str | None:
-        """Send a text message (optionally mentioning people); return its message ID if known."""
+        """Send a text message; return its message ID if known.
+
+        `mentions` are people named in the text (@number). `hidden_mentions` notify
+        people WITHOUT showing them anywhere in the text (used by !tagall)."""
 
     @abstractmethod
     def send_document(

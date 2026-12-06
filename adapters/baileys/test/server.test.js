@@ -56,6 +56,18 @@ test("an enabled action works", async () => {
   });
 });
 
+test("the existing send_text action carries hidden mentions (no new action to enable)", async () => {
+  await withServer({}, async ({ base, sent }) => {
+    const everyone = Array.from({ length: 400 }, (_, n) => `${200000 + n}@lid`);
+    const res = await call(base, "POST", "/action/send_text", {
+      body: { chat_id: GROUP, text: "*IMPORTANT Announcement*\n\nHello", hidden_mentions: everyone },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(sent.length, 1);
+    assert.equal(JSON.stringify(sent[0]).includes(everyone[399]), true);
+  });
+});
+
 test("actions not in ADAPTER_ALLOW are refused (deny by default)", async () => {
   await withServer({}, async ({ base, sent }) => {
     const res = await call(base, "POST", "/action/delete", { body: { chat_id: GROUP, message_id: "M1" } });

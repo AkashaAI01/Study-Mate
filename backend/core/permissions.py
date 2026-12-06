@@ -30,9 +30,9 @@ class AdminChecker:
         self._clock = clock
         self._cache: dict[str, tuple[float, dict]] = {}
 
-    def _info(self, chat_id: str) -> dict | None:
+    def _info(self, chat_id: str, fresh: bool = False) -> dict | None:
         cached = self._cache.get(chat_id)
-        if cached and self._clock() - cached[0] < self._ttl:
+        if not fresh and cached and self._clock() - cached[0] < self._ttl:
             return cached[1]
         try:
             info = self._adapter.group_info(chat_id)
@@ -58,6 +58,37 @@ class AdminChecker:
             person.get("admin") and wanted & self._person_users(person)
             for person in info.get("participants", [])
         )
+
+    def admin_ids(
+        self, chat_id: str, exclude: Iterable[str | None] = (), limit: int = 19
+    ) -> list[str]:
+        """The group's own IDs of its admins (to mention them), from a fresh member
+        list, leaving out the people in `exclude` (for example the bot)."""
+        skip = {jid_user(i) for i in exclude} - {""}
+        info = self._info(chat_id, fresh=True)
+        found = [
+            person["id"]
+            for person in (info or {}).get("participants", [])
+            if person.get("admin")
+            and person.get("id")
+            and not (self._person_users(person) & skip)
+        ]
+        return found[:limit]
+
+    def member_ids(
+        self, chat_id: str, exclude: Iterable[str | None] = ()
+    ) -> list[str] | None:
+        """Every member's ID in the group's own form, from a fresh member list, leaving
+        out `exclude`. None if the member list could not be read."""
+        skip = {jid_user(i) for i in exclude} - {""}
+        info = self._info(chat_id, fresh=True)
+        if info is None:
+            return None
+        return [
+            person["id"]
+            for person in info.get("participants", [])
+            if person.get("id") and not (self._person_users(person) & skip)
+        ]
 
     def bot_is_admin(self, chat_id: str) -> bool:
         info = self._info(chat_id)

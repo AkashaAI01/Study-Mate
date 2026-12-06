@@ -37,8 +37,10 @@ function requireUser(id, name) {
 }
 
 const MAX_MENTIONS = 20;
+// WhatsApp groups hold at most 1024 people. Hidden mentions are used by !tagall.
+const MAX_HIDDEN_MENTIONS = 1024;
 
-export async function sendText(sock, { chat_id, text, mentions }) {
+export async function sendText(sock, { chat_id, text, mentions, hidden_mentions }) {
   requireChat(chat_id);
   if (typeof text !== "string" || !text.trim()) throw new ActionError(400, "bad_request", "text is required");
   if (text.length > MAX_TEXT_CHARS) throw new ActionError(400, "bad_request", `text is longer than ${MAX_TEXT_CHARS} characters`);
@@ -48,6 +50,16 @@ export async function sendText(sock, { chat_id, text, mentions }) {
       throw new ActionError(400, "bad_request", `mentions must be a list of at most ${MAX_MENTIONS} IDs`);
     }
     content.mentions = mentions.map((id) => requireUser(id, "mention"));
+  }
+  if (hidden_mentions !== undefined) {
+    // People who are notified without being named in the text (Baileys puts the list in
+    // the message's mentionedJid; the visible text does not need to contain @numbers).
+    requireGroup(chat_id);
+    if (!Array.isArray(hidden_mentions) || hidden_mentions.length > MAX_HIDDEN_MENTIONS) {
+      throw new ActionError(400, "bad_request", `hidden_mentions must be a list of at most ${MAX_HIDDEN_MENTIONS} IDs`);
+    }
+    const hidden = hidden_mentions.map((id) => requireUser(id, "hidden mention"));
+    content.mentions = [...new Set([...(content.mentions ?? []), ...hidden])];
   }
   const sent = await sock.sendMessage(chat_id, content);
   return { message_id: sent?.key?.id ?? null };

@@ -12,6 +12,7 @@ class FakeAdapter(WhatsAppAdapter):
     ):
         self.sent: list[tuple[str, str]] = []
         self.sent_mentions: list[list[str]] = []
+        self.sent_hidden_mentions: list[list[str]] = []
         self.deleted: list[tuple[str, str, str | None]] = []
         self.documents: list[tuple[str, str, str]] = []
         self.removed: list[tuple[str, str]] = []
@@ -24,12 +25,17 @@ class FakeAdapter(WhatsAppAdapter):
         self.fail = fail
 
     def send_text(
-        self, chat_id: str, text: str, mentions: list[str] | None = None
+        self,
+        chat_id: str,
+        text: str,
+        mentions: list[str] | None = None,
+        hidden_mentions: list[str] | None = None,
     ) -> str | None:
         if self.fail:
             raise AdapterError("fake adapter failure")
         self.sent.append((chat_id, text))
         self.sent_mentions.append(mentions or [])
+        self.sent_hidden_mentions.append(hidden_mentions or [])
         return f"FAKE{len(self.sent)}"
 
     def send_document(

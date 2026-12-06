@@ -110,10 +110,14 @@ def test_normal_members_get_no_conversational_answer():
     assert stack.replies == [] and stack.chat_llm.calls == []
 
 
-def test_a_member_who_calls_ak_still_gets_the_plain_greeting():
+def test_a_member_who_tags_or_calls_ak_gets_no_reply_at_all():
     stack = ready()
     stack.send("AK, hello")
-    assert stack.replies == [replies.greeting("AK")] and stack.chat_llm.calls == []
+    stack.send("@AK hi", mentioned_ids=["777888999@lid"])
+    stack.send("thanks", quoted_sender_id="777888999@lid")  # a reply to AK's message
+    assert (
+        stack.replies == [] and stack.chat_llm.calls == []
+    )  # no greeting, no AI answer
 
 
 def test_when_off_nobody_gets_conversational_answers_but_commands_work():

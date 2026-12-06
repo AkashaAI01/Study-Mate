@@ -223,12 +223,6 @@ class GroupHandler:
             event.chat_id, self._sender_ids(event)
         )
 
-    def _name_called(self, text: str) -> bool:
-        return (
-            re.match(rf"^{re.escape(self._name)}\s*[,:]", text, flags=re.IGNORECASE)
-            is not None
-        )
-
     def _safe_bot_ids(self) -> list[str]:
         try:
             return self._adapter.bot_ids()
@@ -347,13 +341,6 @@ class GroupHandler:
                 bool(setting.chat_enabled),
             ),
         )
-
-    def _maybe_greet(self, event: IncomingEvent, text: str) -> None:
-        bots = {jid_user(i) for i in self._safe_bot_ids()}
-        mentioned = bots & {jid_user(i) for i in event.mentioned_ids}
-        replied = jid_user(event.quoted_sender_id) in bots - {""}
-        if mentioned or replied or self._name_called(text):
-            self._say(event, replies.greeting(self._name))
 
     # -- rule switches (stickers, group status) -------------------------
     def _rule_switch(
@@ -885,8 +872,8 @@ class GroupHandler:
     def _plain_message(
         self, event: IncomingEvent, text: str, session: Session
     ) -> Deferred:
-        """An ordinary message (not a command): a reply to the !notes menu, an AI Chat
-        message from the owner or an admin, or just a greeting if AK is called."""
+        """An ordinary message (not a command): a reply to the !notes menu, or an AI Chat
+        message from the owner or an admin. AK no longer sends a greeting when it is tagged."""
         if event.message_type == "text" and text:
             message_key = (
                 f"{event.chat_id}:{event.provider_message_id}"
@@ -905,8 +892,7 @@ class GroupHandler:
             setting = group_service.get_setting(session, event.chat_id)
             if setting.chat_enabled and self._chat and self._may_manage(event):
                 return self._chat_reply(event, text, member)
-        self._maybe_greet(event, text)
-        return None
+        return None  # anything else, including a tag or "AK," from a member: no reply
 
     def _chat_reply(self, event: IncomingEvent, text: str, member: str) -> Deferred:
         if len(text) > MAX_CHAT_CHARS:

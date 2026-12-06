@@ -115,6 +115,41 @@ test("getGroupInfo reports bot_is_admin false when the bot is a plain member", a
   assert.equal((await getGroupInfo(sock, { chat_id: GROUP })).bot_is_admin, false);
 });
 
+test("hidden mentions notify people without putting them in the text", async () => {
+  const sock = fakeSock();
+  const everyone = Array.from({ length: 300 }, (_, n) => `${100000 + n}@lid`);
+  await sendText(sock, { chat_id: GROUP, text: "*IMPORTANT Announcement*\n\nHello", hidden_mentions: everyone });
+  const { content } = sock.calls[0];
+  assert.equal(content.text, "*IMPORTANT Announcement*\n\nHello"); // the text is untouched
+  assert.equal(content.text.includes("@"), false);
+  assert.deepEqual(content.mentions, everyone); // far more than the 20 allowed for visible mentions
+});
+
+test("hidden mentions are combined with visible ones without duplicates", async () => {
+  const sock = fakeSock();
+  await sendText(sock, { chat_id: GROUP, text: "@x hi", mentions: [MEMBER], hidden_mentions: [MEMBER, "999@lid"] });
+  assert.deepEqual(sock.calls[0].content.mentions, [MEMBER, "999@lid"]);
+});
+
+test("hidden mentions are checked: groups only, a list of valid IDs, at most 1024", async () => {
+  const sock = fakeSock();
+  await rejects(sendText(sock, { chat_id: "923001234567@s.whatsapp.net", text: "hi", hidden_mentions: [MEMBER] }), 400, "bad_request");
+  await rejects(sendText(sock, { chat_id: GROUP, text: "hi", hidden_mentions: "x" }), 400, "bad_request");
+  await rejects(sendText(sock, { chat_id: GROUP, text: "hi", hidden_mentions: ["nope"] }), 400, "bad_request");
+  const tooMany = Array.from({ length: 1025 }, (_, n) => `${n + 1}@lid`);
+  await rejects(sendText(sock, { chat_id: GROUP, text: "hi", hidden_mentions: tooMany }), 400, "bad_request");
+  const maximum = tooMany.slice(0, 1024);
+  await sendText(sock, { chat_id: GROUP, text: "hi", hidden_mentions: maximum });
+  assert.equal(sock.calls.at(-1).content.mentions.length, 1024);
+  assert.equal(sock.calls.length, 1); // the refused requests sent nothing
+});
+
+test("visible mentions are still limited to 20", async () => {
+  const sock = fakeSock();
+  const many = Array.from({ length: 21 }, (_, n) => `${n + 1}@lid`);
+  await rejects(sendText(sock, { chat_id: GROUP, text: "hi", mentions: many }), 400, "bad_request");
+});
+
 test("sendText passes valid mentions and rejects bad ones", async () => {
   const sock = fakeSock();
   await sendText(sock, { chat_id: GROUP, text: "@x warning", mentions: [MEMBER] });

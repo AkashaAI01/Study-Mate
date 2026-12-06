@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from backend.config import settings
+from backend.core.scheduler import build_group_timer_service, start_scheduler
 from backend.database import init_db
 from backend.schemas import (
     EchoRequest,
@@ -21,7 +22,15 @@ logging.basicConfig(level=logging.INFO)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()  # create any missing database tables
+    scheduler = None
+    if settings.scheduler_enabled:  # the daily group timer
+        try:
+            scheduler = start_scheduler(build_group_timer_service())
+        except Exception:  # AK must still start if the timer cannot
+            logging.getLogger(__name__).exception("could not start the group timer")
     yield
+    if scheduler is not None:
+        scheduler.shutdown(wait=False)
 
 
 app = FastAPI(

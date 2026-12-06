@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     llm_timeout_seconds: int = 25
     ask_min_score: float = 0.30
     ask_top_k: int = 4
+    # Runs the daily group timer. Tests switch it off.
+    scheduler_enabled: bool = True
     # AI Chat (separate from !ask)
     chat_history_messages: int = 10
     chat_history_ttl_seconds: int = 1800

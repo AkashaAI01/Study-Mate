@@ -41,11 +41,17 @@ class BaileysAdapter(WhatsAppAdapter):
         return data
 
     def send_text(
-        self, chat_id: str, text: str, mentions: list[str] | None = None
+        self,
+        chat_id: str,
+        text: str,
+        mentions: list[str] | None = None,
+        hidden_mentions: list[str] | None = None,
     ) -> str | None:
         body: dict = {"chat_id": chat_id, "text": text}
         if mentions:
             body["mentions"] = mentions
+        if hidden_mentions:
+            body["hidden_mentions"] = hidden_mentions
         return self._request("POST", "/action/send_text", body).get("message_id")
 
     def send_document(

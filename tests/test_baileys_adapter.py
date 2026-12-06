@@ -44,6 +44,19 @@ def test_send_text_without_mentions_leaves_the_field_out(monkeypatch):
     assert "mentions" not in fake.calls[0][3]
 
 
+def test_hidden_mentions_are_sent_in_their_own_field(monkeypatch):
+    adapter, fake = make(monkeypatch, body={"ok": True, "message_id": "M2"})
+    ids = [f"{n}@lid" for n in range(300)]
+    assert adapter.send_text("1@g.us", "hi", hidden_mentions=ids) == "M2"
+    assert fake.calls[0][3] == {"chat_id": "1@g.us", "text": "hi", "hidden_mentions": ids}
+
+
+def test_send_text_without_hidden_mentions_leaves_the_field_out(monkeypatch):
+    adapter, fake = make(monkeypatch)
+    adapter.send_text("1@g.us", "hi", ["2@lid"])
+    assert "hidden_mentions" not in fake.calls[0][3]
+
+
 def test_delete_message_sends_the_participant(monkeypatch):
     adapter, fake = make(monkeypatch)
     adapter.delete_message("1@g.us", "ABC", "2@lid")

@@ -15,6 +15,11 @@ def get_setting(session: Session, group_id: str) -> GroupSetting:
             group_status_protection=False,
             ask_enabled=False,
             chat_enabled=False,
+            timer_enabled=False,
+            timer_close="23:00",
+            timer_open="07:00",
+            timer_phase="",
+            timer_failures=0,
         )
         session.add(setting)
     return setting
