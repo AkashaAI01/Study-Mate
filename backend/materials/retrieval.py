@@ -71,6 +71,13 @@ class VectorStore:
                 ],
             )
 
+    def has_material(self, material_id: int) -> bool:
+        """True if at least one piece of this material is stored."""
+        found = self._collection.get(
+            where={"material_id": material_id}, limit=1, include=[]
+        )
+        return bool(found["ids"])
+
     def delete_material(self, material_id: int) -> None:
         self._collection.delete(where={"material_id": material_id})
 

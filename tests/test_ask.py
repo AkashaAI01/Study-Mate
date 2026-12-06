@@ -56,7 +56,8 @@ def test_help_and_status_show_the_ask_switch():
     assert "Questions (!ask): ✅ ON" in stack.replies[-1]
     stack.send("!help")
     assert (
-        "!ask <question>" in stack.replies[-1] and "!ask on / off" in stack.replies[-1]
+        "!ask <book code> <question>" in stack.replies[-1]  # the book code comes first now
+        and "!ask on / off" in stack.replies[-1]
     )
 
 

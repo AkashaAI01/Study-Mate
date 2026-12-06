@@ -20,7 +20,7 @@ from tests.helpers import make_pdf
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# The database exactly as it looked BEFORE this update (no book_code, drive_file_id or chat_enabled).
+# The database exactly as it looked BEFORE this update (no book_code or chat_enabled).
 OLD_SCHEMA = """
 CREATE TABLE materials (
     id INTEGER NOT NULL, title VARCHAR NOT NULL, subject VARCHAR NOT NULL,
@@ -90,7 +90,7 @@ def old_db(tmp_path):
 def test_starting_the_new_code_adds_the_new_columns_without_losing_data(old_db):
     _, engine, sessions = old_db
     columns = {c["name"] for c in inspect(engine).get_columns("materials")}
-    assert {"book_code", "drive_file_id"} <= columns
+    assert "book_code" in columns
     assert "chat_enabled" in {
         c["name"] for c in inspect(engine).get_columns("group_settings")
     }

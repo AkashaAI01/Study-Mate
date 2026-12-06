@@ -66,12 +66,10 @@ def ingest_pdf(
     embedder: Embedder,
     settings: Settings,
     book_code: str = "",
-    drive_file_id: str = "",
 ) -> IngestResult:
     """Validate a PDF, store it safely, index it, and give the chosen groups access.
 
-    `book_code` (for example CS101) is what !notes, !handouts and the other material
-    commands search by. `drive_file_id` is set only for files imported from Google Drive."""
+    `book_code` (for example CS101) can be stored with the file."""
     title = title.strip()
     if not title or len(title) > MAX_TITLE_CHARS:
         return _rejected(f"The title must be 1 to {MAX_TITLE_CHARS} characters.")
@@ -106,8 +104,6 @@ def ingest_pdf(
     if existing:
         if code and not existing.book_code:
             existing.book_code = code
-        if drive_file_id and not existing.drive_file_id:
-            existing.drive_file_id = drive_file_id
         map_to_groups(session, existing.id, groups)
         return IngestResult(
             True,
@@ -132,7 +128,6 @@ def ingest_pdf(
         subject=subject.strip(),
         material_type=material_type,
         book_code=code,
-        drive_file_id=drive_file_id,
         original_name=source.name[:200],
         stored_name=stored_name,
         checksum=checksum,

@@ -1,0 +1,300 @@
+"""!ask answering from the books in (a fake) Google Drive."""
+
+from pathlib import Path
+
+import pytest
+
+from backend.agent import replies
+from backend.materials.drive import DriveFile
+from backend.services.drive_knowledge import (
+    ASK_CATEGORIES,
+    DriveKnowledge,
+    drive_material_id,
+)
+from backend.services.drive_library import DriveLibrary
+from backend.whatsapp.group_handler import split_book_code
+from tests.fake_drive import FakeDrive
+from tests.helpers import GROUP, Stack, group_info
+
+GROUP_B = "120363000000000002@g.us"
+PHOTO = "Photosynthesis turns light into chemical energy in plants."
+QUESTION = "!ask CS301 What is photosynthesis?"
+
+
+def make_stack(tmp_path, drive: FakeDrive | None = None, **knowledge_options) -> Stack:
+    drive = drive or FakeDrive(tmp_path)
+    stack = Stack()
+    stack.fake_drive = drive
+    library = DriveLibrary(
+        drive.client(), Path(stack.settings.uploads_dir), 5_000_000, 60
+    )
+    stack.knowledge = DriveKnowledge(
+        library,
+        stack.store,
+        stack.embedder,
+        max_bytes=5_000_000,
+        max_pages=100,
+        **knowledge_options,
+    )
+    stack.router._groups._drive = library
+    stack.router._groups._knowledge = stack.knowledge
+    stack.llm.reply = "Plants turn light into energy [1]."
+    stack.as_owner("!ak on")
+    stack.as_owner("!ask on")
+    stack.adapter.sent.clear()
+    return stack
+
+
+def book(
+    tmp_path, category="handouts", name="CS301 - Lecture 1.pdf", text=PHOTO
+) -> Stack:
+    drive = FakeDrive(tmp_path)
+    drive.add_pdf(category, "h1aaaaaaaaaa", name, [text])
+    return make_stack(tmp_path, drive)
+
+
+# ---- the happy path -------------------------------------------------------------
+def test_a_question_is_answered_from_the_drive_book_with_file_and_page(tmp_path):
+    stack = book(tmp_path)
+    stack.send(QUESTION)
+    assert replies.ask_reading("CS301", 1) in stack.replies
+    answer = stack.replies[-1]
+    assert "Plants turn light into energy" in answer
+    assert "CS301 - Lecture 1" in answer and "p. 1" in answer.replace("page 1", "p. 1")
+    assert len(stack.llm.calls) == 1 and stack.chat_llm.calls == []
+
+
+def test_the_first_question_reads_the_files_and_later_ones_reuse_them(tmp_path):
+    stack = book(tmp_path)
+    stack.send(QUESTION)
+    stack.send("!ask CS301 explain photosynthesis again")
+    notices = [r for r in stack.replies if r == replies.ask_reading("CS301", 1)]
+    assert len(notices) == 1  # only the first question had to read the file
+    assert stack.fake_drive.download_calls == 1
+    assert len(stack.llm.calls) == 2
+
+
+def test_the_book_code_is_not_case_sensitive(tmp_path):
+    stack = book(tmp_path)
+    stack.send("!ask cs301 What is photosynthesis?")
+    assert "Plants turn light into energy" in stack.replies[-1]
+
+
+def test_midterm_and_final_term_files_are_used_too(tmp_path):
+    for number, category in enumerate(("midterm_files", "final_term_files")):
+        stack = book(tmp_path / str(number), category=category)
+        stack.send(QUESTION)
+        assert "Plants turn light into energy" in stack.replies[-1], category
+
+
+def test_any_group_may_ask_there_is_no_per_group_list(tmp_path):
+    stack = book(tmp_path)
+    stack.adapter.groups[GROUP_B] = {**group_info(), "chat_id": GROUP_B}
+    stack.as_owner("!ak on", chat_id=GROUP_B)
+    stack.as_owner("!ask on", chat_id=GROUP_B)
+    stack.adapter.sent.clear()
+    stack.send(QUESTION, chat_id=GROUP_B)
+    assert "Plants turn light into energy" in stack.replies[-1]
+    assert stack.adapter.sent[-1][0] == GROUP_B and GROUP != GROUP_B
+
+
+# ---- asking the wrong way ------------------------------------------------------------
+def test_a_question_without_a_book_code_explains_how_to_ask(tmp_path):
+    stack = book(tmp_path)
+    stack.send("!ask What is photosynthesis?")
+    stack.send("!ask")
+    stack.send("!ask CS301")  # a code but no question
+    assert stack.replies == [replies.ask_needs_book_code()] * 3
+    assert stack.llm.calls == [] and stack.fake_drive.requests == []
+
+
+def test_an_unknown_book_code_is_reported(tmp_path):
+    stack = book(tmp_path)
+    stack.send("!ask ZZ999 What is photosynthesis?")
+    assert stack.replies[-1] == replies.ask_no_book("ZZ999")
+    assert stack.llm.calls == []
+
+
+def test_assignments_are_never_used_to_answer(tmp_path):
+    stack = book(
+        tmp_path, category="assignments", name="CS301 - Assignment 1 Solution.pdf"
+    )
+    stack.send(QUESTION)
+    assert stack.replies[-1] == replies.ask_no_book("CS301")
+    assert "assignments" not in ASK_CATEGORIES
+    assert stack.llm.calls == []
+
+
+def test_ask_still_needs_to_be_switched_on(tmp_path):
+    stack = book(tmp_path)
+    stack.as_owner("!ask off")
+    stack.send(QUESTION)
+    assert stack.replies[-1] == replies.ask_off()
+
+
+def test_a_book_matches_only_its_own_code(tmp_path):
+    drive = FakeDrive(tmp_path)
+    drive.add_pdf("handouts", "h1aaaaaaaaaa", "CS3010 - Other.pdf", [PHOTO])
+    stack = make_stack(tmp_path, drive)
+    stack.send(QUESTION)
+    assert stack.replies[-1] == replies.ask_no_book("CS301")
+
+
+# ---- trouble ---------------------------------------------------------------------------
+def test_scanned_pdfs_are_reported_and_not_retried(tmp_path, monkeypatch):
+    import backend.services.drive_knowledge as module
+
+    reads = []
+    real_read_pdf = module.read_pdf
+    monkeypatch.setattr(
+        module, "read_pdf", lambda *args: reads.append(1) or real_read_pdf(*args)
+    )
+    stack = book(tmp_path, text="")
+    stack.send(QUESTION)
+    stack.send(QUESTION)
+    assert stack.replies.count(replies.ask_unreadable("CS301")) == 2
+    assert stack.replies.count(replies.ask_reading("CS301", 1)) == 1  # told only once
+    assert len(reads) == 1  # the file was opened once, not on every question
+    assert stack.fake_drive.download_calls == 1
+
+
+def test_one_broken_file_does_not_stop_the_good_ones(tmp_path):
+    drive = FakeDrive(tmp_path)
+    drive.add("handouts", "bad1aaaaaaaa", "CS301 - broken.pdf", b"<html>no</html>")
+    drive.add_pdf("handouts", "good1aaaaaaa", "CS301 - good.pdf", [PHOTO])
+    stack = make_stack(tmp_path, drive)
+    stack.send(QUESTION)
+    assert "Plants turn light into energy" in stack.replies[-1]
+    assert "CS301 - good" in stack.replies[-1]
+
+
+def test_a_drive_outage_gives_a_polite_message(tmp_path):
+    stack = book(tmp_path)
+    stack.fake_drive.status = 500
+    stack.send(QUESTION)
+    assert stack.replies[-1] == replies.drive_unavailable()
+    assert stack.llm.calls == []
+
+
+def test_the_model_saying_not_found_is_passed_on(tmp_path):
+    stack = book(tmp_path)
+    stack.llm.reply = "NOT_FOUND"
+    stack.send(QUESTION)
+    assert stack.replies[-1] == replies.not_found()
+
+
+# ---- when a file changes in Drive -------------------------------------------------------
+def test_a_replaced_file_is_read_again(tmp_path):
+    drive = FakeDrive(tmp_path)
+    drive.add_pdf(
+        "handouts",
+        "h1aaaaaaaaaa",
+        "CS301 - L.pdf",
+        ["Old text about volcanoes and lava flows."],
+        modified="2026-01-01T00:00:00Z",
+    )
+    stack = make_stack(tmp_path, drive)
+    stack.send("!ask CS301 tell me about volcanoes and lava")
+    first_ids = stack.knowledge.searchable_ids(stack.knowledge.documents("CS301"))
+    drive.files["folderHandouts000001"].clear()
+    drive.add_pdf(
+        "handouts",
+        "h1aaaaaaaaaa",
+        "CS301 - L.pdf",
+        [PHOTO],
+        modified="2026-03-03T00:00:00Z",
+    )
+    stack.router._groups._drive._listings.clear()  # the one-minute listing memory ends
+    stack.send(QUESTION)
+    second_ids = stack.knowledge.searchable_ids(stack.knowledge.documents("CS301"))
+    assert first_ids and second_ids and first_ids != second_ids
+    assert drive.download_calls == 2
+    assert "Plants turn light into energy" in stack.replies[-1]
+
+
+def test_ids_are_stable_per_file_version_and_far_from_database_ids():
+    a = DriveFile("fileidaaaaaa", "A.pdf", 1, "2026-01-01")
+    assert drive_material_id(a) == drive_material_id(
+        DriveFile("fileidaaaaaa", "renamed.pdf", 9, "2026-01-01")
+    )
+    assert drive_material_id(a) != drive_material_id(
+        DriveFile("fileidaaaaaa", "A.pdf", 1, "2026-02-02")
+    )
+    assert drive_material_id(a) != drive_material_id(
+        DriveFile("fileidbbbbbb", "A.pdf", 1, "2026-01-01")
+    )
+    assert drive_material_id(a) >= 1 << 50
+
+
+# ---- the reading budget ---------------------------------------------------------------------
+def test_when_the_time_budget_runs_out_the_rest_is_left_for_later(tmp_path):
+    drive = FakeDrive(tmp_path)
+    for number in range(3):
+        drive.add_pdf(
+            "handouts",
+            f"hh{number}aaaaaaaaaa",
+            f"CS301 - Part {number}.pdf",
+            [f"{PHOTO} Part {number}."],
+        )
+    ticks = iter(
+        [0, 0, 100, 100, 100, 100, 100, 100]
+    )  # the clock jumps after the first file
+    stack = make_stack(tmp_path, drive, budget_seconds=50, clock=lambda: next(ticks))
+    docs = stack.knowledge.documents("CS301")
+    report = stack.knowledge.index(stack.knowledge.pending(docs))
+    assert report.indexed == 1 and report.remaining == 2 and report.failed == []
+    assert len(stack.knowledge.pending(docs)) == 2  # they are read on a later question
+
+
+def test_a_partial_answer_says_more_files_are_still_being_read(tmp_path):
+    drive = FakeDrive(tmp_path)
+    for number in range(3):
+        drive.add_pdf(
+            "handouts",
+            f"hh{number}aaaaaaaaaa",
+            f"CS301 - Part {number}.pdf",
+            [f"{PHOTO} Part {number}."],
+        )
+    ticks = iter([0, 0, 100, 100, 100, 100, 100, 100])
+    stack = make_stack(tmp_path, drive, budget_seconds=50, clock=lambda: next(ticks))
+    stack.send(QUESTION)
+    assert replies.ask_still_reading(2) in stack.replies[-1]
+
+
+# ---- smaller pieces ---------------------------------------------------------------------------
+def test_the_same_page_in_two_folders_is_shown_once(tmp_path):
+    drive = FakeDrive(tmp_path)
+    drive.add_pdf("handouts", "h1aaaaaaaaaa", "CS301 - Same.pdf", [PHOTO])
+    drive.add_pdf("midterm_files", "m1aaaaaaaaaa", "CS301 - Same copy.pdf", [PHOTO])
+    stack = make_stack(tmp_path, drive)
+    docs = stack.knowledge.documents("CS301")
+    stack.knowledge.index(stack.knowledge.pending(docs))
+    hits = stack.qa.retrieve_from(
+        stack.knowledge.searchable_ids(docs), "What is photosynthesis?"
+    )
+    assert len(docs) == 2 and len(hits) == 1
+
+
+def test_the_store_knows_which_materials_it_holds(tmp_path):
+    stack = book(tmp_path)
+    docs = stack.knowledge.documents("CS301")
+    assert not stack.store.has_material(docs[0].material_id)
+    stack.knowledge.index(docs)
+    assert stack.store.has_material(docs[0].material_id)
+    assert not stack.store.has_material(12345)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("CS301 what is a pointer?", ("CS301", "what is a pointer?")),
+        ("cs301 what", ("CS301", "what")),
+        ("CS301", ("CS301", "")),
+        ("what is a pointer?", (None, "what is a pointer?")),
+        ("Pointer kya hota hai", (None, "Pointer kya hota hai")),
+        ("  STA301   mean kya hai ", ("STA301", "mean kya hai")),
+        ("2024 was hard", ("2024", "was hard")),
+    ],
+)
+def test_the_book_code_is_read_from_the_start_of_the_question(text, expected):
+    assert split_book_code(text) == expected 

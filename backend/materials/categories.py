@@ -48,22 +48,12 @@ def normalize_book_code(text: str | None) -> str | None:
     return code if _BOOK_CODE.fullmatch(code) else None
 
 
-def book_code_from_filename(file_name: str) -> str | None:
-    """Read the book code from the start of a file name: everything before the
-    first space or dash, for example 'CS101 - Lecture 1.pdf' -> 'CS101'.
-    The code must contain at least one digit, so 'Lecture 1.pdf' is not a code."""
-    stem = re.sub(r"\.pdf$", "", file_name.strip(), flags=re.IGNORECASE)
-    prefix = re.split(r"[\s-]", stem, maxsplit=1)[0]
-    code = normalize_book_code(prefix)
-    return code if code and any(ch.isdigit() for ch in code) else None
-
-
-def title_from_filename(file_name: str, book_code: str) -> str:
-    """'CS101 - Lecture 1.pdf' -> 'Lecture 1' (falls back to the whole name)."""
-    stem = re.sub(r"\.pdf$", "", file_name.strip(), flags=re.IGNORECASE)
-    rest = (
-        stem[len(book_code) :].lstrip(" -_.")
-        if stem.upper().startswith(book_code)
-        else stem
-    )
-    return (rest or stem)[:120]
+def file_matches_book_code(file_name: str, book_code: str) -> bool:
+    """True if the file name STARTS with the book code, for example
+    'CS301 - Lecture 1.pdf', 'cs301_midterm.pdf' or 'CS301.pdf' for CS301.
+    'CS3010 notes.pdf' does not match CS301 (a letter or digit may not follow)."""
+    code = normalize_book_code(book_code)
+    if code is None:
+        return False
+    stem = re.sub(r"\.pdf$", "", file_name.strip(), flags=re.IGNORECASE).upper()
+    return re.match(re.escape(code) + r"(?![A-Z0-9])", stem) is not None

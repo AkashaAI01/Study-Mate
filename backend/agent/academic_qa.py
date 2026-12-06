@@ -51,6 +51,24 @@ class QAService:
         )
         return [hit for hit in hits if hit.score >= self._min_score]
 
+    def retrieve_from(self, material_ids: list[int], question: str) -> list[Hit]:
+        """Like retrieve(), but searching exactly these materials (no database lookup).
+        Used for Google Drive books. The same page appearing in two Drive folders is
+        returned only once."""
+        if not material_ids or not question.strip():
+            return []
+        vector = self._embedder.embed([question])[0]
+        hits = self._store.query(vector, material_ids, self._top_k * 2)
+        seen: set[str] = set()
+        unique = []
+        for hit in hits:
+            key = " ".join(hit.text.split()).lower()
+            if hit.score < self._min_score or key in seen:
+                continue
+            seen.add(key)
+            unique.append(hit)
+        return unique[: self._top_k]
+
     def answer(self, question: str, hits: list[Hit]) -> QAResult:
         if not hits:
             return QAResult("not_found")

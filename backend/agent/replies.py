@@ -36,7 +36,7 @@ def help_text(name: str) -> str:
         "• *!midterm files <book code>* — midterm files\n"
         "• *!finalterm files <book code>* — final term files\n"
         "• *!assignments <book code>* — assignments\n"
-        "• *!ask <question>* — ask a question from this group's notes\n\n"
+        "• *!ask <book code> <question>* — ask from the library notes (e.g. !ask CS301 what is a pointer?)\n\n"
         "🛡️ *Group admins*\n"
         "• *!sticker on / off* — delete stickers and GIFs and warn the sender, or allow them\n"
         "• *!groupstatus on / off* — the same for group status posts\n"
@@ -213,9 +213,20 @@ def invalid_book_code() -> str:
 
 def materials_missing(label: str, book_code: str) -> str:
     return (
-        f"🔎 I couldn't find any *{label}* for *{book_code}* in this group yet.\n"
-        "Check the book code, or ask an admin to add them."
+        f"🔎 I couldn't find any *{label}* for *{book_code}* in the library.\n"
+        "Please check the book code (for example *CS101*)."
     )
+
+
+def drive_not_connected() -> str:
+    return (
+        "📚 The study library isn't connected yet. "
+        "Please ask my owner to finish the Google Drive setup."
+    )
+
+
+def drive_unavailable() -> str:
+    return "⚠️ I couldn't reach the study library right now. Please try again in a moment."
 
 
 def materials_more(hidden: int) -> str:
@@ -253,3 +264,40 @@ def chat_usage() -> str:
 
 def chat_too_long(limit: int) -> str:
     return f"✂️ Please keep your message under {limit} characters."
+
+
+# --- !ask from Google Drive ---------------------------------------------------------
+def ask_needs_book_code() -> str:
+    return (
+        "💡 Write the book code first, then your question, for example:\n"
+        "*!ask CS301 what is a pointer?*"
+    )
+
+
+def ask_no_book(book_code: str) -> str:
+    return (
+        f"🔎 I couldn't find any notes for *{book_code}* in the library "
+        "(handouts, midterm or final term files). Please check the book code."
+    )
+
+
+def ask_reading(book_code: str, count: int) -> str:
+    return (
+        f"⏳ Reading {count} file{'s' if count != 1 else ''} for *{book_code}* "
+        "for the first time. This can take a minute…"
+    )
+
+
+def ask_unreadable(book_code: str) -> str:
+    return (
+        f"📄 I found files for *{book_code}* but couldn't read any text in them "
+        f"(they may be scanned images). You can still get the files with "
+        f"*!handouts {book_code}*."
+    )
+
+
+def ask_still_reading(count: int) -> str:
+    return (
+        f"ℹ️ I'm still reading {count} more file{'s' if count != 1 else ''} for this "
+        "book. Ask again in a few minutes for a fuller answer."
+    )

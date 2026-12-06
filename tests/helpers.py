@@ -107,7 +107,7 @@ class Stack:
 
     _ids = itertools.count(1)
 
-    def __init__(self, bot_is_admin: bool = True):
+    def __init__(self, bot_is_admin: bool = True, drive=None):
         self.adapter = FakeAdapter(
             bot_ids=[BOT_PN, BOT_LID], groups={GROUP: group_info(bot_is_admin)}
         )
@@ -127,7 +127,7 @@ class Stack:
         self.chat_llm = FakeLLM("Hello! How can I help you today?")  # AI Chat's own fake model
         self.chat = ChatService(self.chat_llm, "AK", ChatHistory(10, 1800))
         self.router = build_router(
-            self.adapter, self.settings, self.sessions, self.qa, self.chat
+            self.adapter, self.settings, self.sessions, self.qa, self.chat, drive=drive
         )
 
     def add_material(

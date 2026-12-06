@@ -9,6 +9,8 @@ from backend.config import Settings
 from backend.core.logging import mask_id
 from backend.core.permissions import AdminChecker, is_owner
 from backend.core.rate_limit import SlidingWindowLimiter
+from backend.services.drive_knowledge import DriveKnowledge
+from backend.services.drive_library import DriveLibrary
 from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent
 from backend.whatsapp.group_handler import GroupHandler, parse_command
@@ -76,6 +78,8 @@ def build_router(
     session_factory: sessionmaker,
     qa: QAService,
     chat: ChatService | None = None,
+    drive: DriveLibrary | None = None,
+    knowledge: DriveKnowledge | None = None,
 ) -> MessageRouter:
     """Wire the router together. The webhook and the tests both use this."""
     limiter = SlidingWindowLimiter(MAX_REPLIES_PER_CHAT_PER_MINUTE, window_seconds=60)
@@ -84,6 +88,15 @@ def build_router(
     )
     admins = AdminChecker(adapter)
     groups = GroupHandler(
-        adapter, settings, limiter, notice_limiter, session_factory, admins, qa, chat
+        adapter,
+        settings,
+        limiter,
+        notice_limiter,
+        session_factory,
+        admins,
+        qa,
+        chat,
+        drive=drive,
+        knowledge=knowledge,
     )
     return MessageRouter(adapter, settings, limiter, groups)

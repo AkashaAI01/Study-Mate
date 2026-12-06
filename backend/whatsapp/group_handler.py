@@ -21,14 +21,22 @@ from backend.core.permissions import AdminChecker, is_owner
 from backend.core.rate_limit import SlidingWindowLimiter
 from backend.database import session_scope
 from backend.materials.categories import CATEGORY_LABELS, MENU_CHOICES
-from backend.services import group_service, material_service
+from backend.materials.drive import DriveError
+from backend.services import group_service, group_timer, material_service
+from backend.services.drive_knowledge import DriveKnowledge, IndexReport
+from backend.services.drive_library import DriveLibrary
 from backend.services.material_service import MaterialInfo
 from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent, jid_user
 
 logger = logging.getLogger(__name__)
 
-WARNING_LIMIT = 3
+WARNING_LIMIT = 3  # group status posts: warn only
+STICKER_WARNING_LIMIT = 5  # stickers and GIFs: the 5th warning removes the member
+RULE_LIMITS = {"sticker": STICKER_WARNING_LIMIT, "groupstatus": WARNING_LIMIT}
+AUTO_KICK_RULES = {"sticker"}  # rules whose limit removes the member
+MAX_ANNOUNCEMENT_CHARS = 3900  # the adapter allows 4000 characters including the heading
+TAGALL_COOLDOWN_SECONDS = 60
 ON_WORDS = {"on", "start"}
 OFF_WORDS = {"off", "stop"}
 MAX_LIST_ITEMS = 30
@@ -106,6 +114,17 @@ def safe_filename(title: str) -> str:
     return f"{cleaned}.pdf"
 
 
+def split_book_code(text: str) -> tuple[str | None, str]:
+    """'CS301 what is a pointer?' -> ('CS301', 'what is a pointer?').
+    The first word counts as a book code only if it looks like one (it must contain a
+    digit, so ordinary words are never mistaken for a code)."""
+    first, _, rest = text.strip().partition(" ")
+    code = material_service.normalize_book_code(first)
+    if code is None or not any(ch.isdigit() for ch in code):
+        return None, text.strip()
+    return code, rest.strip()
+
+
 class GroupHandler:
     """Everything AK does inside a WhatsApp group.
 
@@ -126,6 +145,8 @@ class GroupHandler:
         chat: ChatService | None = None,
         pending: PendingSelections | None = None,
         recent: RecentMessageIds | None = None,
+        drive: DriveLibrary | None = None,
+        knowledge: DriveKnowledge | None = None,
     ):
         self._adapter = adapter
         self._settings = settings
@@ -143,6 +164,10 @@ class GroupHandler:
         self._chat_user = SlidingWindowLimiter(CHAT_PER_USER_PER_MINUTE, 60)
         self._pending = pending or PendingSelections()  # !notes menus waiting for 1/2/3
         self._recent = recent or RecentMessageIds()  # duplicate protection
+        self._drive = drive  # study materials from Google Drive; None = not connected
+        self._knowledge = knowledge  # !ask answers from Drive books; None = old behaviour
+        self._tagall_limiter = SlidingWindowLimiter(1, TAGALL_COOLDOWN_SECONDS)
+        self._now = group_timer.local_now  # tests replace this clock
 
     # -- small helpers ------------------------------------------------
     @property
@@ -246,6 +271,8 @@ class GroupHandler:
                     "close": self._open_close,
                     "ask": self._ask,
                     "chat": self._chat_switch,
+                    "grouptimer": self._grouptimer,
+                    "tagall": self._tagall,
                     "notes": self._notes_menu,
                     "handouts": self._material_command,
                     "midterm": self._material_command,
@@ -387,19 +414,72 @@ class GroupHandler:
         who = event.raw_participant or event.sender_id
         if not who:
             return
+        limit = RULE_LIMITS[kind]
         self._say(
             event,
-            replies.warning(jid_user(who), noun, count, WARNING_LIMIT),
+            replies.warning(jid_user(who), noun, min(count, limit), limit),
             [who],
             notice=True,
         )
-        if count == WARNING_LIMIT:
+        if kind in AUTO_KICK_RULES and count >= limit:
+            # Also retried on a later violation if an earlier removal failed.
+            self._auto_kick(event, session, member, who, limit)
+        elif count == limit:
             self._say(
                 event,
-                replies.warning_limit(jid_user(who), WARNING_LIMIT),
+                replies.warning_limit(jid_user(who), limit),
                 [who],
                 notice=True,
             )
+
+    def _auto_kick(
+        self,
+        event: IncomingEvent,
+        session: Session,
+        member: str,
+        who: str,
+        limit: int,
+    ) -> None:
+        """The member reached the warning limit: remove them, or tell the admins why not."""
+        person = self._admins.find_member(event.chat_id, self._sender_ids(event))
+        if person is None:
+            return  # they already left the group
+        reason = None
+        their_ids = self._admins.person_users(person)
+        bots = {jid_user(i) for i in self._safe_bot_ids()}
+        if their_ids & bots or person.get("admin"):
+            reason = "protected"
+        elif is_owner(self._settings.owner_number, list(their_ids)):
+            reason = "protected"
+        else:
+            try:
+                results = self._adapter.remove_member(event.chat_id, person["id"])
+            except AdapterError as err:
+                logger.warning("auto-kick: could not remove: %s", err)
+                reason = "adapter error"
+            else:
+                status = str(results[0].get("status", "?")) if results else "?"
+                if not status.startswith("2"):
+                    reason = f"refused {status}"
+        if reason is None:
+            group_service.reset_warnings(session, event.chat_id, member)
+            group_service.log_audit(session, event.chat_id, "AK", "autokick", member)
+            self._say(
+                event, replies.autokick_done(jid_user(who), limit), [who], notice=True
+            )
+            return
+        group_service.log_audit(
+            session, event.chat_id, "AK", "autokick", member, outcome=f"failed: {reason}"
+        )
+        admins = self._admins.admin_ids(event.chat_id, exclude=self._safe_bot_ids())
+        self._say(
+            event,
+            replies.autokick_failed(
+                jid_user(who), limit, [jid_user(a) for a in admins]
+            ),
+            [who, *admins],
+            notice=True,
+        )
 
     def _resetwarn(
         self, event: IncomingEvent, command: Command, session: Session
@@ -559,6 +639,119 @@ class GroupHandler:
         )
         self._ack(event, replies.group_closed() if closing else replies.group_opened())
 
+    # -- daily group timer --------------------------------------------------------------
+    def _grouptimer(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> None:
+        """!grouptimer on | off | status | close HH:MM | open HH:MM (owner and admins)."""
+        if not self._may_manage(event):
+            self._say(event, replies.ONLY_ADMINS)
+            return
+        setting = group_service.get_setting(session, event.chat_id)
+        close = setting.timer_close or group_timer.DEFAULT_CLOSE
+        open_ = setting.timer_open or group_timer.DEFAULT_OPEN
+        now = self._now()
+        args = command.args
+        action = args[0] if args else ""
+        enabled = bool(setting.timer_enabled)
+
+        if action == "status" and len(args) == 1:
+            self._ack(
+                event,
+                replies.timer_status(
+                    enabled,
+                    close,
+                    open_,
+                    now.strftime("%H:%M"),
+                    self._admins.bot_is_admin(event.chat_id),
+                ),
+            )
+        elif action in {"on", "off"} and len(args) == 1:
+            setting.timer_enabled = action == "on"
+            # Remember what the group SHOULD be right now, so switching the timer on never
+            # opens or closes the group by surprise: it acts at the next scheduled time.
+            setting.timer_phase = (
+                group_timer.current_phase(close, open_, now) if action == "on" else ""
+            )
+            setting.timer_failures = 0
+            group_service.log_audit(
+                session, event.chat_id, self._actor(event), f"grouptimer_{action}"
+            )
+            self._ack(
+                event,
+                replies.timer_on(
+                    close, open_, self._admins.bot_is_admin(event.chat_id)
+                )
+                if action == "on"
+                else replies.timer_off(),
+            )
+        elif action in {"close", "open"} and len(args) == 2:
+            value = group_timer.parse_time(args[1])
+            if value is None:
+                self._ack(event, replies.timer_usage())
+                return
+            if value == (open_ if action == "close" else close):
+                self._ack(event, replies.timer_same_time())
+                return
+            if action == "close":
+                setting.timer_close, close = value, value
+            else:
+                setting.timer_open, open_ = value, value
+            if enabled:  # a new time never triggers an immediate close or open
+                setting.timer_phase = group_timer.current_phase(close, open_, now)
+            group_service.log_audit(
+                session,
+                event.chat_id,
+                self._actor(event),
+                f"grouptimer_{action}",
+                value,
+            )
+            self._ack(event, replies.timer_time_set(action, value, enabled))
+        else:
+            self._ack(event, replies.timer_usage())
+
+    # -- announcements to everyone ---------------------------------------------------
+    def _tagall(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> Deferred:
+        """!tagall <text>: the heading and the text are visible; everybody is notified
+        through hidden mentions, so no names or numbers appear."""
+        if not self._may_manage(event):
+            self._say(event, replies.ONLY_ADMINS)
+            return None
+        text = rest_of_command(event.text or "")  # exactly as typed: case, Urdu, line breaks
+        if not text:
+            self._ack(event, replies.tagall_usage())
+            return None
+        if len(text) > MAX_ANNOUNCEMENT_CHARS:
+            self._ack(event, replies.tagall_too_long(MAX_ANNOUNCEMENT_CHARS))
+            return None
+        if not self._tagall_limiter.allow(event.chat_id):
+            self._ack(event, replies.tagall_wait())
+            return None
+        actor = self._actor(event)
+        return lambda: self._finish_tagall(event, text, actor)
+
+    def _finish_tagall(self, event: IncomingEvent, text: str, actor: str) -> None:
+        members = self._admins.member_ids(event.chat_id, exclude=self._safe_bot_ids())
+        outcome = "ok"
+        if not members:  # unreadable member list, or nobody to tell
+            outcome = "failed: no member list"
+        else:
+            try:
+                self._adapter.send_text(
+                    event.chat_id, replies.announcement(text), hidden_mentions=members
+                )
+            except AdapterError as err:
+                logger.warning("tagall: could not send: %s", err)
+                outcome = "failed: send"
+        with session_scope(self._sessions) as session:
+            group_service.log_audit(
+                session, event.chat_id, actor, "tagall", str(len(members or [])), outcome
+            )
+        if outcome != "ok":
+            self._ack(event, replies.tagall_failed())
+
     # -- questions ----------------------------------------------------------------
     def _ask(
         self, event: IncomingEvent, command: Command, session: Session
@@ -579,7 +772,12 @@ class GroupHandler:
             self._say(event, replies.ask_off())
             return None
         if not rest:
-            self._say(event, replies.ask_usage())
+            self._say(
+                event,
+                replies.ask_needs_book_code()
+                if self._knowledge
+                else replies.ask_usage(),
+            )
             return None
         if len(rest) > MAX_QUESTION_CHARS:
             self._say(event, replies.ask_too_long(MAX_QUESTION_CHARS))
@@ -588,6 +786,13 @@ class GroupHandler:
         if not (self._ask_user.allow(user) and self._ask_group.allow(event.chat_id)):
             self._say(event, replies.SLOW_DOWN)
             return None
+
+        if self._knowledge is not None:  # answer from the Google Drive books
+            book_code, question = split_book_code(rest)
+            if book_code is None or not question:
+                self._say(event, replies.ask_needs_book_code())
+                return None
+            return lambda: self._finish_drive_ask(event, book_code, question)
 
         hits = self._qa.retrieve(
             session, event.chat_id, rest
@@ -603,6 +808,48 @@ class GroupHandler:
             self._say(event, replies.answer(result.text, sources), notice=True)
         elif result.status == "not_found":
             self._say(event, replies.not_found(), notice=True)
+        else:
+            self._say(event, replies.trouble(), notice=True)
+
+    def _finish_drive_ask(
+        self, event: IncomingEvent, book_code: str, question: str
+    ) -> None:
+        """Answer from the book's Drive files. The first question about a book reads its
+        PDFs (slow); later ones reuse what was read."""
+        try:
+            docs = self._knowledge.documents(book_code)  # network
+            if not docs:
+                self._say(event, replies.ask_no_book(book_code), notice=True)
+                return
+            pending = self._knowledge.pending(docs)
+            report = IndexReport()
+            if pending:
+                self._say(
+                    event, replies.ask_reading(book_code, len(pending)), notice=True
+                )
+                report = self._knowledge.index(pending)
+        except DriveError as err:
+            logger.warning("drive: could not prepare an answer: %s", err)
+            self._say(event, replies.drive_unavailable(), notice=True)
+            return
+        for name, reason in report.failed:
+            logger.info("ask: skipped a Drive file (%s): %s", name, reason)
+        ids = self._knowledge.searchable_ids(docs)
+        if not ids:
+            self._say(event, replies.ask_unreadable(book_code), notice=True)
+            return
+        hits = self._qa.retrieve_from(ids, question)
+        result = self._qa.answer(question, hits)  # the slow part: the AI model
+        footer = (
+            "\n\n" + replies.ask_still_reading(report.remaining)
+            if report.remaining
+            else ""  # some files were not read yet: say so, especially if nothing was found
+        )
+        if result.status == "answered":
+            sources = [(s.number, s.title, s.page) for s in result.sources]
+            self._say(event, replies.answer(result.text, sources) + footer, notice=True)
+        elif result.status == "not_found":
+            self._say(event, replies.not_found() + footer, notice=True)
         else:
             self._say(event, replies.trouble(), notice=True)
 
@@ -721,29 +968,45 @@ class GroupHandler:
     def _fetch_materials(
         self, event: IncomingEvent, session: Session, category: str, book_code: str
     ) -> Deferred:
-        """Find this category + book code among the files THIS group may see, then send them."""
-        label = CATEGORY_LABELS[category]
-        items = material_service.list_materials(
-            session, event.chat_id, category, book_code
-        )
-        if not items:
-            self._say(event, replies.materials_missing(label, book_code))
+        """Look in Google Drive for this category + book code and send what is found.
+        Any group where AK is ON may ask: there is no per-group file list."""
+        if self._drive is None:
+            self._say(event, replies.drive_not_connected())
             return None
         if not self._files_user.allow(f"{event.chat_id}:{self._actor(event)}"):
             self._say(event, replies.SLOW_DOWN)
             return None
-        shown = items[:MAX_FILES_PER_REQUEST]
-        hidden = len(items) - len(shown)
-        return lambda: self._send_files(event, shown, hidden)
+        return lambda: self._send_from_drive(event, category, book_code)
 
-    def _send_files(
-        self, event: IncomingEvent, materials: list[MaterialInfo], hidden: int
+    def _send_from_drive(
+        self, event: IncomingEvent, category: str, book_code: str
     ) -> None:
-        for material in materials:
-            if not self._send_file(event, material):
+        label = CATEGORY_LABELS[category]
+        try:
+            files = self._drive.find(category, book_code)  # network: slow, so deferred
+        except DriveError as err:
+            logger.warning("drive: lookup failed: %s", err)
+            self._say(event, replies.drive_unavailable(), notice=True)
+            return
+        if not files:
+            self._say(event, replies.materials_missing(label, book_code), notice=True)
+            return
+        shown = files[:MAX_FILES_PER_REQUEST]
+        for file in shown:
+            try:
+                stored_name = self._drive.local_copy(file)
+            except DriveError as err:
+                logger.warning("drive: could not fetch a file: %s", err)
+                self._say(event, replies.library_failed(), notice=True)
+                return
+            title = file.name[:-4] if file.name.lower().endswith(".pdf") else file.name
+            info = MaterialInfo(0, title, book_code, 0, stored_name, book_code, category)
+            if not self._send_file(event, info):
                 return  # stop at the first failure instead of repeating the error
-        if hidden:
-            self._say(event, replies.materials_more(hidden), notice=True)
+        if len(files) > len(shown):
+            self._say(
+                event, replies.materials_more(len(files) - len(shown)), notice=True
+            )
 
     def _send_file(self, event: IncomingEvent, material: MaterialInfo) -> bool:
         path = Path(self._settings.uploads_dir).resolve() / material.stored_name

@@ -58,77 +58,72 @@ conversation with AK (English, Urdu, Roman Urdu).
 * Conversation memory is kept in memory only (last 10 messages per person per group,
   forgotten after 30 minutes or on restart).
 
-## Study materials
+## Study materials (straight from Google Drive)
+
+When someone asks for a book code, AK looks in your Google Drive folders and sends the
+PDF. **There is nothing to add per group.** Any group where the owner switched AK ON
+(`!ak on`) can request any file. Anyone who can see the Drive folders' contents through
+AK is therefore decided by who is in those groups.
 
 Categories (the only valid ones): `handouts`, `midterm_files`, `final_term_files`, `assignments`.
 
-| Command | What it does |
+| Command | Drive folder it searches |
 |---|---|
-| `!notes CS101` | Shows the menu (1 Handouts, 2 Midterm Files, 3 Final Term Files). Reply `1`, `2` or `3` within 2 minutes. |
-| `!handouts CS101` | Handouts for that book code |
-| `!midterm files CS101` | Midterm files |
-| `!finalterm files CS101` | Final term files |
-| `!assignments CS101` | Assignments (`!assignment` also works) |
+| `!notes CS301` | Menu: reply `1` Handouts, `2` Midterm Files, `3` Final Term Files (within 2 minutes) |
+| `!handouts CS301` | Study Materials / Notes / Handouts |
+| `!midterm files CS301` | Study Materials / Notes / Midterm Files |
+| `!finalterm files CS301` | Study Materials / Notes / Final Term Files |
+| `!assignments CS301` | Study Materials / Assignments (`!assignment` also works) |
 
-A group only ever receives files that were mapped to it (table `material_groups`).
-One request sends at most 5 files, and one person can make 3 file requests per minute.
+**File names must START with the book code**: `CS301 - Lecture 1.pdf`, `CS301_Midterm.pdf`
+or `CS301.pdf` all match `CS301`. `CS3010 - x.pdf` does not. A file you add or replace in
+Drive is found within a minute. One request sends at most 5 files, and one person can make
+3 file requests per minute. Files are copied to `storage/uploads` before sending (the only
+folder the WhatsApp adapter may send from) and reused until the Drive file changes.
 
-Add a file by hand:
+### Google Drive setup
 
-```powershell
-python scripts/ingest_pdf.py --file notes.pdf --title "CS101 Lecture 1" --book-code CS101 --type handouts --group 1203...@g.us
+You need **one** thing in `.env`: the ID or link of your `Study Materials` folder. AK finds
+`Notes/Handouts`, `Notes/Midterm Files`, `Notes/Final Term Files` and `Assignments` inside
+it by name. Then choose ONE way to sign in:
+
+**Option A: API key (simplest).** The `Study Materials` folder must be shared as
+*Anyone with the link: Viewer* (so anyone who gets the link can also read it).
+1. Google Cloud Console: create or pick a project, then APIs & Services > Library > enable **Google Drive API**.
+2. APIs & Services > Credentials > Create credentials > **API key**. Restrict it to the Drive API.
+3. `.env`:
 ```
+DRIVE_API_KEY=your-key
+DRIVE_FOLDER_ID=https://drive.google.com/drive/folders/<your folder id>
+```
+
+**Option B: service account (private folders, recommended).**
+1. Enable the Drive API as above. IAM & Admin > Service Accounts > Create. Open it > Keys > Add key > JSON.
+2. Move the downloaded `.json` **outside the project folder** (for example `D:\secrets\drive.json`). Never commit it or paste it into chat.
+3. In Drive, share the `Study Materials` folder with the service account's e-mail address as **Viewer**.
+4. `.env`:
+```
+GOOGLE_SERVICE_ACCOUNT_FILE=D:\secrets\drive.json
+DRIVE_FOLDER_ID=https://drive.google.com/drive/folders/<your folder id>
+```
+5. `python -m pip install -r requirements.txt` (adds `google-auth`).
+
+(Optional: if your folders do not follow the `Study Materials/Notes/...` layout, set the
+four `DRIVE_*_FOLDER_ID` values instead of `DRIVE_FOLDER_ID`.)
+
+**Check it:** `python scripts/check_drive.py` lists what AK can see in each folder.
+Then restart the backend. If Drive is not configured, the backend logs why when the first
+message arrives, and people asking for notes are told the library is not connected.
 
 ### One-time cleanup of the old categories
 
-The old types (`notes`, `assignment`, `past_paper`) are no longer valid. Remove their
-records (the PDF files on disk and everything in Google Drive stay untouched):
+The old types (`notes`, `assignment`, `past_paper`) are no longer valid in the database.
+Remove their old records (PDF files on disk and everything in Google Drive stay untouched):
 
 ```powershell
 python scripts/reset_material_categories.py            # dry run: only reports
 python scripts/reset_material_categories.py --apply    # backs up the database first, then deletes
 ```
 
-The backup is written to `storage/backups/`. Only `materials` and `material_groups` rows
-(and those materials' vectors in ChromaDB) are deleted.
-
-## Google Drive
-
-Existing structure (do not create new folders):
-
-```
-Study Materials/
-    Notes/  Handouts/  Midterm Files/  Final Term Files/
-    Assignments/
-```
-
-**One-time setup**
-
-1. Google Cloud Console → create/select a project → **APIs & Services → Library** → enable **Google Drive API**.
-2. **IAM & Admin → Service Accounts → Create** (no roles needed). Open it → **Keys → Add key → JSON**. A `.json` file downloads.
-3. Move that file **outside the project folder**, for example `D:\secrets\study-mate-drive.json`. Never commit it and never paste it into chat.
-4. Copy the service account's e-mail (`...@...iam.gserviceaccount.com`). In Google Drive, **share** the `Study Materials` folder with that e-mail as **Viewer** (sharing the parent covers the sub-folders).
-5. Open each of the four folders in Drive; the folder ID is the last part of the URL (`https://drive.google.com/drive/folders/<FOLDER_ID>`).
-6. Put these in `.env`:
-
-```
-GOOGLE_SERVICE_ACCOUNT_FILE=D:\secrets\study-mate-drive.json
-DRIVE_HANDOUTS_FOLDER_ID=...
-DRIVE_MIDTERM_FOLDER_ID=...
-DRIVE_FINAL_TERM_FOLDER_ID=...
-DRIVE_ASSIGNMENTS_FOLDER_ID=...
-```
-
-7. `python -m pip install -r requirements.txt` (adds `google-auth`).
-
-**Use it**
-
-```powershell
-python scripts/sync_drive.py --check                              # tests config + connection, changes nothing
-python scripts/sync_drive.py --group 1203...@g.us --dry-run       # shows what would be imported
-python scripts/sync_drive.py --group 1203...@g.us                 # imports; only the listed groups get access
-```
-
-Name Drive files with the book code first: `CS101 - Lecture 1.pdf`. Files without a
-code are skipped and reported. Running the sync again skips files already imported.
-Drive access is read-only (`drive.readonly`).
+`!ask` still answers from PDFs added with `scripts/ingest_pdf.py` (those still use the
+per-group list); the material commands above do not.

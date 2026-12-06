@@ -21,7 +21,6 @@ class Material(Base):
     subject: Mapped[str] = mapped_column(String, default="")
     material_type: Mapped[str] = mapped_column(String, default="handouts")
     book_code: Mapped[str] = mapped_column(String, default="", index=True)  # e.g. CS101
-    drive_file_id: Mapped[str] = mapped_column(String, default="", index=True)  # set when imported from Google Drive
     original_name: Mapped[str] = mapped_column(String, default="")  # for display only
     stored_name: Mapped[str] = mapped_column(String)  # random name we chose ourselves
     checksum: Mapped[str] = mapped_column(String, unique=True, index=True)

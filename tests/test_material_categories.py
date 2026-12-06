@@ -108,25 +108,6 @@ def test_book_code_normalisation(text, expected):
     assert categories.normalize_book_code(text) == expected
 
 
-@pytest.mark.parametrize(
-    ("name", "code", "title"),
-    [
-        ("CS101 - Lecture 1.pdf", "CS101", "Lecture 1"),
-        ("cs101 Lecture 1.PDF", "CS101", "Lecture 1"),
-        ("MTH202-Midterm 2024.pdf", "MTH202", "Midterm 2024"),
-        ("CS101.pdf", "CS101", "CS101"),
-        ("Lecture 1.pdf", None, None),
-        ("notes.pdf", None, None),
-        ("???.pdf", None, None),
-    ],
-)
-def test_book_code_and_title_from_a_drive_file_name(name, code, title):
-    found = categories.book_code_from_filename(name)
-    assert found == code
-    if code:
-        assert categories.title_from_filename(name, found) == title
-
-
 def test_listing_only_returns_valid_categories_and_codes(tmp_path):
     from backend.database import session_scope
 

@@ -1,6 +1,7 @@
 import hmac
 import logging
 import threading
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
@@ -11,8 +12,11 @@ from backend.agent.llm import GroqGateway
 from backend.config import settings
 from backend.core.logging import mask_id
 from backend.database import SessionLocal
+from backend.materials.drive import DriveClient, DriveError, config_problems
 from backend.materials.embeddings import get_default_embedder
 from backend.materials.retrieval import get_default_store
+from backend.services.drive_knowledge import DriveKnowledge
+from backend.services.drive_library import DriveLibrary
 from backend.whatsapp.baileys_adapter import BaileysAdapter
 from backend.whatsapp.events import IncomingEvent
 from backend.whatsapp.message_router import MessageRouter, build_router
@@ -39,6 +43,20 @@ def get_message_router() -> MessageRouter:
         return _router
 
 
+def _create_drive_library() -> DriveLibrary | None:
+    """The study library, or None (with the reason in the log) if Drive is not set up."""
+    problems = config_problems(settings)
+    if problems:
+        logger.warning("study materials: Google Drive not configured: %s", " ".join(problems))
+        return None
+    try:
+        client = DriveClient.from_settings(settings)
+    except DriveError as err:
+        logger.warning("study materials: Google Drive unavailable: %s", err)
+        return None
+    return DriveLibrary(client, Path(settings.uploads_dir), settings.max_pdf_mb * 1024 * 1024)
+
+
 def _create_message_router() -> MessageRouter:
     adapter = BaileysAdapter(
         base_url=f"http://127.0.0.1:{settings.adapter_port}",
@@ -50,9 +68,11 @@ def _create_message_router() -> MessageRouter:
         base_url=settings.groq_base_url,
         timeout=settings.llm_timeout_seconds,
     )
+    store = get_default_store()
+    embedder = get_default_embedder()
     qa = QAService(
-        store=get_default_store(),
-        embedder=get_default_embedder(),
+        store=store,
+        embedder=embedder,
         llm=llm,
         agent_name=settings.agent_name,
         min_score=settings.ask_min_score,
@@ -66,7 +86,19 @@ def _create_message_router() -> MessageRouter:
         ),
         max_tokens=settings.chat_max_tokens,
     )
-    return build_router(adapter, settings, SessionLocal, qa, chat)
+    drive = _create_drive_library()
+    knowledge = None
+    if drive is not None:  # !ask reads the same Drive folders as the material commands
+        knowledge = DriveKnowledge(
+            drive,
+            store,
+            embedder,
+            max_bytes=settings.max_pdf_mb * 1024 * 1024,
+            max_pages=settings.max_pdf_pages,
+        )
+    return build_router(
+        adapter, settings, SessionLocal, qa, chat, drive=drive, knowledge=knowledge
+    )
 
 
 def verify_adapter_secret(x_adapter_secret: str | None = Header(default=None)) -> None:
