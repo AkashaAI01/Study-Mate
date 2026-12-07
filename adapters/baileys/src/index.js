@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -32,6 +33,9 @@ const DEBUG = process.env.ADAPTER_DEBUG === "1";
 const LOG_LEVEL = process.env.ADAPTER_LOG_LEVEL || "silent";
 
 const RECONNECT_DELAY_MS = 5000;
+const MAX_PAIRING_ATTEMPTS = 5; // each try = one fresh pairing code
+let pairingActive = false; // a pairing code was issued and the phone has not linked yet
+let pairingAttempts = 0;
 const DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 
 function fail(message) {
@@ -79,6 +83,8 @@ server.listen(PORT, "127.0.0.1", () => {
 async function requestPairing(sock) {
   try {
     const code = await sock.requestPairingCode(BOT_NUMBER);
+    pairingActive = true;
+    pairingAttempts += 1;
     const formatted = code.match(/.{1,4}/g)?.join("-") || code;
     console.log(`\n[adapter] PAIRING CODE for ${maskId(BOT_NUMBER)}:  ${formatted}`);
     console.log("[adapter] On that phone: WhatsApp > Linked devices > Link with phone number, then type the code.\n");
@@ -117,6 +123,8 @@ async function start() {
   sock.ev.on("connection.update", ({ connection, lastDisconnect }) => {
     if (connection === "open") {
       connected = true;
+      pairingActive = false;
+      pairingAttempts = 0;
       console.log(`[adapter] ONLINE as ${maskId(sock.user?.id)}; sending events to ${BACKEND_URL}`);
     }
     if (connection === "close") {
@@ -124,6 +132,21 @@ async function start() {
       const code = lastDisconnect?.error?.output?.statusCode;
       const reason = lastDisconnect?.error?.message ?? "no message";
       console.log(`[adapter] connection closed (code ${code ?? "unknown"}): ${reason}`);
+      if (code === DisconnectReason.restartRequired) pairingActive = false; // 515: the phone linked, WhatsApp only wants a restart
+      if (pairingActive && (code === DisconnectReason.timedOut || code === DisconnectReason.loggedOut)) {
+        // A pairing code was issued but nobody used it in time. The half-made login in the
+        // auth folder can never work, so remove it and ask for a brand-new code.
+        pairingActive = false;
+        if (pairingAttempts >= MAX_PAIRING_ATTEMPTS) {
+          console.log(`[adapter] the pairing code was not used after ${pairingAttempts} tries. Restart the app to try again.`);
+          return;
+        }
+        console.log(`[adapter] pairing code not used in time (try ${pairingAttempts}/${MAX_PAIRING_ATTEMPTS}); creating a new one...`);
+        rm(AUTH_DIR, { recursive: true, force: true })
+          .then(() => setTimeout(() => start().catch((err) => console.error("[adapter] restart failed:", err?.message || err)), RECONNECT_DELAY_MS))
+          .catch((err) => console.error("[adapter] could not reset the auth folder:", err?.message || err));
+        return;
+      }
       if (code === DisconnectReason.loggedOut) {
         console.log("[adapter] logged out. Delete adapters/baileys/auth and start again to re-pair.");
         return;
