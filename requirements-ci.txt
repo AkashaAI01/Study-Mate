@@ -3,9 +3,9 @@ uvicorn
 httpx
 python-dotenv
 pydantic-settings
-sqlalchemy
 pytest
 ruff
-
-APScheduler==3.11.3
-chromadb==1.5.9
+apscheduler
+chromadb
+pymupdf
+sqlalchemy
