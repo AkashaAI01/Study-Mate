@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -36,6 +36,12 @@ const RECONNECT_DELAY_MS = 5000;
 const MAX_PAIRING_ATTEMPTS = 5; // each try = one fresh pairing code
 let pairingActive = false; // a pairing code was issued and the phone has not linked yet
 let pairingAttempts = 0;
+
+// Empty the auth folder but keep the folder itself (it may be a mounted disk).
+async function clearAuthFolder() {
+  const names = await readdir(AUTH_DIR).catch(() => []);
+  await Promise.all(names.map((name) => rm(path.join(AUTH_DIR, name), { recursive: true, force: true })));
+}
 const DEDUPE_WINDOW_MS = 5 * 60 * 1000;
 
 function fail(message) {
@@ -142,7 +148,7 @@ async function start() {
           return;
         }
         console.log(`[adapter] pairing code not used in time (try ${pairingAttempts}/${MAX_PAIRING_ATTEMPTS}); creating a new one...`);
-        rm(AUTH_DIR, { recursive: true, force: true })
+        clearAuthFolder()
           .then(() => setTimeout(() => start().catch((err) => console.error("[adapter] restart failed:", err?.message || err)), RECONNECT_DELAY_MS))
           .catch((err) => console.error("[adapter] could not reset the auth folder:", err?.message || err));
         return;
