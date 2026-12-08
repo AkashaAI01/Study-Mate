@@ -64,6 +64,7 @@ class MessageRouter:
         command = parse_command(text, name)
         is_help = command is not None and command.name == "help"
         reply = replies.help_text(name) if is_help else replies.greeting(name)
+        reply = replies.with_signature(reply)
         if not self._limiter.allow(event.chat_id):
             return
         try:
