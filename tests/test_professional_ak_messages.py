@@ -41,7 +41,7 @@ def test_repeated_feature_switches_report_existing_state():
 
     stack.as_admin("!grouptimer on")
     stack.as_admin("!grouptimer on")
-    assert "group timer is already ON" in stack.replies[-1].lower()
+    assert "the group timer is already on" in stack.replies[-1].lower()
 
 
 def test_open_close_commands_do_not_repeat_a_state_change():
