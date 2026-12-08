@@ -2,6 +2,7 @@
 
 Identity: AK is the assistant. Its owner is Ak Owner — Akasha.
 WhatsApp formatting: *bold*, _italic_.
+"""
 
 ONLY_ADMINS = "🔒 Only group admins can use this command."
 ONLY_OWNER = "🔒 Only my owner can use this command."
@@ -120,6 +121,21 @@ def rule_off(label: str, noun: str) -> str:
 
 def rule_usage(command: str) -> str:
     return f"💡 Use *!{command} on* or *!{command} off*."
+
+
+def rule_already(label: str, on: bool) -> str:
+    state = "ON" if on else "OFF"
+    return f"ℹ️ *{label} is already {state}.* No changes were made."
+
+
+def ask_already(on: bool) -> str:
+    state = "ON" if on else "OFF"
+    return f"ℹ️ *Academic Q&A is already {state}.* No changes were made."
+
+
+def timer_already(on: bool) -> str:
+    state = "ON" if on else "OFF"
+    return f"ℹ️ *The group timer is already {state}.* No changes were made."
 
 
 def warning(who: str, noun: str, count: int, limit: int) -> str:
