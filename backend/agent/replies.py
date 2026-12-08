@@ -8,9 +8,12 @@ Signature: messages that speak as AK end with ``SIGNATURE`` ("— Akasha"). Alwa
 warnings are left unsigned on purpose so busy groups are not flooded with footers.
 """
 
-import random
+from datetime import datetime, timedelta, timezone
 
 SIGNATURE = "— Akasha"
+
+# Pakistan is UTC+5 all year (no daylight saving), so a fixed offset needs no tz database.
+_PAKISTAN = timezone(timedelta(hours=5))
 
 NIGHT_REMINDERS = [
     (
@@ -142,12 +145,20 @@ MORNING_REMINDERS = [
         "📚 Reference: Sunan Abi Dawud 5068"
     ),
 ]
+
+
 def _sign(text: str) -> str:
     """Append the signature once. Safe to call on text that is already signed."""
     text = text.rstrip()
     if text.endswith(SIGNATURE):
         return text
     return f"{text}\n\n{SIGNATURE}"
+
+
+def _daily_pick(items: list[str]) -> str:
+    """Pick today's reminder (Pakistan date). Changes every day, but never between two
+    calls on the same day, so the same notice is always built the same way."""
+    return items[datetime.now(_PAKISTAN).toordinal() % len(items)]
 
 
 ONLY_ADMINS = "🔒 *Admins only.* Only group admins can use this command."
@@ -299,11 +310,8 @@ def warning(who: str, noun: str, count: int, limit: int) -> str:
         "       ⚠️ *GROUP WARNING*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         f"👤 *Member:* @{who}\n"
-        f"⚠️ *Violation:* {noun}\n"
-        f"📊 *Warnings:* {count}/{limit}\n\n"
-        f"🚨 *Final warning:* At {limit} warnings, "
-        "you will be automatically removed from this group.\n\n"
-        "🚫 Please follow the group rules."
+        f"⚠️ *Warning {count}/{limit}:* {noun} are not allowed in this group.\n\n"
+        "🚫 Please follow the group rules. Repeated violations can lead to removal."
     )
 
 
@@ -315,9 +323,9 @@ def warning_limit(who: str, limit: int) -> str:
         f"👤 *Member:* @{who}\n"
         f"📊 *Warnings:* {limit}/{limit}\n\n"
         "⛔ *Maximum warning limit reached!*\n"
-        "This member is now subject to automatic removal from the group.\n\n"
-        "🛡️ *Group Admins:* Please review the moderation action."
+        "🛡️ *Group Admins:* Admins, you can decide what to do next."
     )
+
 
 def warnings_cleared(who: str) -> str:
     return (
@@ -348,7 +356,7 @@ def added() -> str:
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       🎉 *NEW MEMBER ADDED*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
-        "✅ *Status:* Successfully added\n"
+        "✅ *Added* the new member to the group.\n"
         "👋 *Welcome to the group!*\n\n"
         "📚 Stay active, learn and enjoy!\n"
         "🤝 We're glad to have you here."
@@ -386,7 +394,7 @@ def ask_off() -> str:
 
 def ask_on() -> str:
     return _sign(
-        "✅ *Question Answering is now ON!*\n"
+        "✅ *Questions are now ON!*\n"
         "📚 Use *!ask <book code> <question>* to ask from study materials.\n"
         "💡 Example: *!ask CS301 What is a pointer?*\n"
         "🔍 Answers are based on library notes, with source references included."
@@ -438,11 +446,11 @@ NOTES_MENU_LINES = ("1. Handouts", "2. Midterm Files", "3. Final Term Files")
 
 def notes_menu(book_code: str, minutes: int) -> str:
     return _sign(
-        f"📚 *STUDY MATERIALS — {book_code}*\n\n"
+        f"📚 *Study Material Menu — {book_code}*\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        "  1️⃣  *Handouts*\n"
-        "  2️⃣  *Midterm Files*\n"
-        "  3️⃣  *Final Term Files*\n"
+        "  📘 *1. Handouts*\n"
+        "  📝 *2. Midterm Files*\n"
+        "  🎓 *3. Final Term Files*\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         f"💡 Reply with *1, 2 or 3* within {minutes} minutes to select."
     )
@@ -506,6 +514,7 @@ def library_sending(title: str) -> str:
     """
     return _sign(
         "📚 *Fetched from AK's Library*\n\n"
+        "🎓 Your study material is ready!"
     )
 
 
@@ -559,14 +568,6 @@ def ask_no_book(book_code: str) -> str:
 
 def ask_reading(book_code: str, count: int) -> str:
     return (
-        f"⏳ *Processing Study Materials — {book_code}*\n"
-        f"📚 I'm reading {count} file{'s' if count != 1 else ''} to prepare your answer.\n"
-        "⌛ This may take approximately *1–2 minutes*. Thanks for your patience!"
-    )
-
-
-def ask_reading(book_code: str, count: int) -> str:
-    return (
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       📚 *PREPARING YOUR ANSWER*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
@@ -574,6 +575,14 @@ def ask_reading(book_code: str, count: int) -> str:
         f"📂 *Files:* {count}\n"
         "⏳ *Estimated Time:* 1–2 minutes\n\n"
         "🤖 AK is reviewing your study materials. Please wait!"
+    )
+
+
+def ask_unreadable(book_code: str) -> str:
+    return (
+        f"📄 *I couldn't read any text* in the files for *{book_code}* "
+        "(they may be scanned images).\n"
+        f"You can still get the files with *!handouts {book_code}*."
     )
 
 
@@ -592,8 +601,8 @@ def autokick_done(who: str, limit: int) -> str:
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         f"👤 *Member:* @{who}\n"
         f"⚠️ *Warnings:* {limit}/{limit}\n"
-        "🚫 *Action:* Automatically removed\n"
-        "📋 *Reason:* Repeated sticker/GIF violations\n\n"
+        f"🚫 @{who} has been removed from the group after {limit} warnings "
+        "for sending stickers or GIFs.\n\n"
         "🛡️ Please follow the group rules."
     )
 
@@ -605,11 +614,10 @@ def autokick_failed(who: str, limit: int, admins: list[str]) -> str:
         "       ⚠️ *REMOVAL FAILED*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         f"👤 *Member:* @{who}\n"
-        f"⚠️ *Warnings:* {limit}/{limit}\n"
-        "🚫 *Violation:* Repeated sticker/GIF messages\n"
-        "❌ *Status:* Unable to remove member\n\n"
+        f"⚠️ *Warnings:* {limit}/{limit} for stickers or GIFs\n"
+        "❌ I could not remove them.\n\n"
         f"👮 *Group Admins:* {tags}\n"
-        "🛠️ *Required Action:* Please remove this member manually.\n\n"
+        "🛠️ *Required Action:* Please remove them by hand.\n\n"
         "💡 AK needs group admin permissions to remove members."
     )
 
@@ -641,7 +649,7 @@ def timer_on(close: str, open_: str, bot_admin: bool) -> str:
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       ⏰ *GROUP TIMER ENABLED*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
-        "✅ *Status:* Active\n"
+        "✅ *Group timer is ON*\n"
         f"🔒 *Daily Closing:* {close}\n"
         f"🔓 *Daily Opening:* {open_}\n"
         "🇵🇰 *Timezone:* Pakistan Standard Time (PKT)\n\n"
@@ -702,7 +710,8 @@ def timer_time_set(kind: str, value: str, enabled: bool) -> str:
 
     if not enabled:
         text += (
-            "\n💡 *Next Step:* Use *!grouptimer on* "
+            "\n_The timer is OFF._\n"
+            "💡 *Next Step:* Use *!grouptimer on* "
             "to activate the updated schedule."
         )
     else:
@@ -724,16 +733,16 @@ def timer_status(
         f"🕒 *Current Time:* {now_text}\n"
         "🇵🇰 *Timezone:* Asia/Karachi (PKT)\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"🤖 *Bot Admin:* {'✅ Yes' if bot_admin else '❌ No'}\n"
+        f"🤖 I am a group admin: {'yes' if bot_admin else 'no (needed to open/close)'}\n"
         f"{'✅ I have permission to manage group access.' if bot_admin else '⚠️ Admin permission is required to automatically open or close the group.'}"
     )
 
-# ===========================================================
-#          Night Reminder
-# ===========================================================
 
+# ===========================================================
+#          Night and morning notices
+# ===========================================================
 def timer_closed_notice() -> str:
-    reminder = random.choice(NIGHT_REMINDERS)
+    reminder = _daily_pick(NIGHT_REMINDERS)
 
     return _sign(
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
@@ -748,8 +757,9 @@ def timer_closed_notice() -> str:
         "🌙 *Good night. Take care!*"
     )
 
+
 def timer_opened_notice() -> str:
-    reminder = random.choice(MORNING_REMINDERS)
+    reminder = _daily_pick(MORNING_REMINDERS)
 
     return _sign(
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
@@ -767,17 +777,15 @@ def timer_opened_notice() -> str:
 
 def timer_failed(admins: list[str], closing: bool) -> str:
     tags = " ".join(f"@{a}" for a in admins)
-    action = "CLOSE" if closing else "OPEN"
-    action_lower = action.lower()
+    action = "close" if closing else "open"
 
     return (
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       ⚠️ *GROUP TIMER ACTION FAILED*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         f"👮 *Group Admins:* {tags}\n"
-        f"⚙️ *Requested Action:* {action}\n"
-        "❌ *Status:* Failed\n\n"
-        f"🛠️ *Required Action:* Please {action_lower} the group manually.\n"
+        f"❌ I could not {action} the group automatically.\n\n"
+        f"🛠️ *Required Action:* Please {action} the group manually.\n"
         "💡 Ensure AK has the required group admin permissions.\n\n"
         "🙏 Thank you for your cooperation."
     ).strip()
