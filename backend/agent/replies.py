@@ -109,7 +109,7 @@ def status(
 
 
 def rule_on(label: str, noun: str, bot_admin: bool) -> str:
-    text = f"🛡️ *{label} is now ON.*\n{noun} from non-admin members will be removed and the sender warned."
+    text = f"🛡️ *{label} is now ON.*\n{noun} from non-admin members will be deleted and the sender warned."
     if not bot_admin:
         text += "\n⚠️ I'm not a group admin yet, so I can't delete anything. Please make me an admin."
     return text
