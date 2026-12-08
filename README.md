@@ -1,6 +1,11 @@
-# Study Mate (AK)
+# AK — WhatsApp AI Assistant
 
-AK is a WhatsApp AI study assistant. This repository is built step by step.
+**Assistant identity:** AK  
+**Owner identity:** Ak Owner — Akasha
+
+“Study Mate” is the repository/project label only. The assistant's name and identity are **AK**, not Study Mate.
+
+AK is a WhatsApp AI assistant for approved study materials, academic questions and group support.
 
 ## Setup (Windows PowerShell)
 
