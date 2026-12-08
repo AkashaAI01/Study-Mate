@@ -8,9 +8,140 @@ Signature: messages that speak as AK end with ``SIGNATURE`` ("— Akasha"). Alwa
 warnings are left unsigned on purpose so busy groups are not flooded with footers.
 """
 
+import random
+
 SIGNATURE = "— Akasha"
 
+NIGHT_REMINDERS = [
+    (
+        "📖 *Quranic Ayat — Surah Ar-Ra'd (13:28)*\n"
+        "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ\n"
+        "_Allazeena aamanoo wa tatma'innu quloobuhum bizikrillah._\n"
+        "🤍 Translation: Surely, in the remembrance of Allah "
+        "do hearts find comfort."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Ash-Sharh (94:5–6)*\n"
+        "فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا\n"
+        "_Fa inna ma'al usri yusra. Inna ma'al usri yusra._\n"
+        "🤍 Translation: Indeed, with hardship comes ease."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Al-Baqarah (2:286)*\n"
+        "لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا\n"
+        "_La yukallifullahu nafsan illa wus'aha._\n"
+        "🤍 Translation: Allah does not burden a soul "
+        "beyond what it can bear."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Al-Baqarah (2:152)*\n"
+        "فَاذْكُرُونِي أَذْكُرْكُمْ وَاشْكُرُوا لِي وَلَا تَكْفُرُونِ\n"
+        "_Fazkurooni azkurkum washkuroo lee wa la takfuroon._\n"
+        "🤍 Translation: Remember Me; I will remember you. "
+        "Be grateful to Me and do not deny Me."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Az-Zumar (39:53)*\n"
+        "لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ\n"
+        "_La taqnatoo mir rahmatillah._\n"
+        "🤍 Translation: Do not despair of the mercy of Allah."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Al-Baqarah (2:255)*\n"
+        "اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ\n"
+        "_Allahu la ilaha illa huwal hayyul qayyoom._\n"
+        "🤍 Translation: Allah — there is no deity except Him, "
+        "the Ever-Living, the Sustainer of all."
+    ),
+    (
+        "🤲 *Masnoon Night Dua*\n"
+        "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا\n"
+        "_Bismika Allahumma amootu wa ahya._\n"
+        "🤍 Translation: In Your name, O Allah, I die and I live.\n"
+        "📚 Reference: Sahih al-Bukhari 6324"
+    ),
+    (
+        "🤲 *Masnoon Dua — Before Sleeping*\n"
+        "اللَّهُمَّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ\n"
+        "_Allahumma qini 'adhabaka yawma tab'athu 'ibadak._\n"
+        "🤍 Translation: O Allah, protect me from Your punishment "
+        "on the Day You resurrect Your servants.\n"
+        "📚 Reference: Sunan Abi Dawud 5045"
+    ),
+    (
+        "🤲 *Masnoon Dua — Seeking Forgiveness*\n"
+        "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ\n"
+        "_Astaghfirullaha wa atoobu ilayh._\n"
+        "🤍 Translation: I seek forgiveness from Allah "
+        "and repent to Him.\n"
+        "📚 Reference: Sahih al-Bukhari 6307"
+    ),
+    (
+        "🤲 *Masnoon Dua — Protection*\n"
+        "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ "
+        "فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ\n"
+        "_Bismillahil-ladhi la yadurru ma'asmihi shay'un "
+        "fil-ardi wa la fis-sama'i wa huwas-sami'ul-'aleem._\n"
+        "🤍 Translation: In the name of Allah, with whose name "
+        "nothing can cause harm on earth or in heaven, "
+        "and He is the All-Hearing, All-Knowing.\n"
+        "📚 Reference: Sunan Abi Dawud 5088"
+    ),
+]
 
+# ==============================================================
+#         Morning reminder
+# ==============================================================
+MORNING_REMINDERS = [
+    (
+        "📖 *Quranic Ayat — Surah Al-Fatiha (1:2)*\n"
+        "الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ\n"
+        "_Alhamdu lillahi Rabbil 'alameen._\n"
+        "🤍 Translation: All praise is for Allah, Lord of all worlds."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Ibrahim (14:7)*\n"
+        "لَئِن شَكَرْتُمْ لَأَزِيدَنَّكُمْ\n"
+        "_La'in shakartum la-azeedannakum._\n"
+        "🤍 Translation: If you are grateful, I will surely increase you."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Taha (20:114)*\n"
+        "وَقُل رَّبِّ زِدْنِي عِلْمًا\n"
+        "_Wa qur Rabbi zidni ilma._\n"
+        "🤍 Translation: My Lord, increase me in knowledge."
+    ),
+    (
+        "📖 *Quranic Ayat — Surah Al-Baqarah (2:201)*\n"
+        "رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً "
+        "وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ\n"
+        "_Rabbana atina fid-dunya hasanatan wa fil-akhirati "
+        "hasanatan wa qina adhaban-nar._\n"
+        "🤍 Translation: Our Lord, grant us good in this world "
+        "and good in the Hereafter, and protect us from the Fire."
+    ),
+    (
+        "🤲 *Morning Dua — Seeking Beneficial Knowledge*\n"
+        "اللَّهُمَّ إِنِّي أَسْأَلُكَ عِلْمًا نَافِعًا "
+        "وَرِزْقًا طَيِّبًا وَعَمَلًا مُتَقَبَّلًا\n"
+        "_Allahumma inni as'aluka ilman nafi'an, "
+        "wa rizqan tayyiban, wa amalan mutaqabbalan._\n"
+        "🤍 Translation: O Allah, I ask You for beneficial knowledge, "
+        "good provision and accepted deeds.\n"
+        "📚 Reference: Sunan Ibn Majah 925"
+    ),
+    (
+        "🤲 *Morning Dua — Protection*\n"
+        "اللَّهُمَّ بِكَ أَصْبَحْنَا وَبِكَ أَمْسَيْنَا "
+        "وَبِكَ نَحْيَا وَبِكَ نَمُوتُ وَإِلَيْكَ النُّشُورُ\n"
+        "_Allahumma bika asbahna wa bika amsayna, "
+        "wa bika nahya wa bika namootu wa ilaykan-nushoor._\n"
+        "🤍 Translation: O Allah, by You we enter the morning "
+        "and by You we enter the evening; by You we live and die, "
+        "and to You is the resurrection.\n"
+        "📚 Reference: Sunan Abi Dawud 5068"
+    ),
+]
 def _sign(text: str) -> str:
     """Append the signature once. Safe to call on text that is already signed."""
     text = text.rstrip()
@@ -600,84 +731,6 @@ def timer_status(
 # ===========================================================
 #          Night Reminder
 # ===========================================================
-import random
-
-NIGHT_REMINDERS = [
-    (
-        "📖 *Quranic Ayat — Surah Ar-Ra'd (13:28)*\n"
-        "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ\n"
-        "_Allazeena aamanoo wa tatma'innu quloobuhum bizikrillah._\n"
-        "🤍 Translation: Surely, in the remembrance of Allah "
-        "do hearts find comfort."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Ash-Sharh (94:5–6)*\n"
-        "فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا\n"
-        "_Fa inna ma'al usri yusra. Inna ma'al usri yusra._\n"
-        "🤍 Translation: Indeed, with hardship comes ease."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:286)*\n"
-        "لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا\n"
-        "_La yukallifullahu nafsan illa wus'aha._\n"
-        "🤍 Translation: Allah does not burden a soul "
-        "beyond what it can bear."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:152)*\n"
-        "فَاذْكُرُونِي أَذْكُرْكُمْ وَاشْكُرُوا لِي وَلَا تَكْفُرُونِ\n"
-        "_Fazkurooni azkurkum washkuroo lee wa la takfuroon._\n"
-        "🤍 Translation: Remember Me; I will remember you. "
-        "Be grateful to Me and do not deny Me."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Az-Zumar (39:53)*\n"
-        "لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ\n"
-        "_La taqnatoo mir rahmatillah._\n"
-        "🤍 Translation: Do not despair of the mercy of Allah."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:255)*\n"
-        "اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ\n"
-        "_Allahu la ilaha illa huwal hayyul qayyoom._\n"
-        "🤍 Translation: Allah — there is no deity except Him, "
-        "the Ever-Living, the Sustainer of all."
-    ),
-    (
-        "🤲 *Masnoon Night Dua*\n"
-        "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا\n"
-        "_Bismika Allahumma amootu wa ahya._\n"
-        "🤍 Translation: In Your name, O Allah, I die and I live.\n"
-        "📚 Reference: Sahih al-Bukhari 6324"
-    ),
-    (
-        "🤲 *Masnoon Dua — Before Sleeping*\n"
-        "اللَّهُمَّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ\n"
-        "_Allahumma qini 'adhabaka yawma tab'athu 'ibadak._\n"
-        "🤍 Translation: O Allah, protect me from Your punishment "
-        "on the Day You resurrect Your servants.\n"
-        "📚 Reference: Sunan Abi Dawud 5045"
-    ),
-    (
-        "🤲 *Masnoon Dua — Seeking Forgiveness*\n"
-        "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ\n"
-        "_Astaghfirullaha wa atoobu ilayh._\n"
-        "🤍 Translation: I seek forgiveness from Allah "
-        "and repent to Him.\n"
-        "📚 Reference: Sahih al-Bukhari 6307"
-    ),
-    (
-        "🤲 *Masnoon Dua — Protection*\n"
-        "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ "
-        "فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ\n"
-        "_Bismillahil-ladhi la yadurru ma'asmihi shay'un "
-        "fil-ardi wa la fis-sama'i wa huwas-sami'ul-'aleem._\n"
-        "🤍 Translation: In the name of Allah, with whose name "
-        "nothing can cause harm on earth or in heaven, "
-        "and He is the All-Hearing, All-Knowing.\n"
-        "📚 Reference: Sunan Abi Dawud 5088"
-    ),
-]
 
 def timer_closed_notice() -> str:
     reminder = random.choice(NIGHT_REMINDERS)
@@ -694,60 +747,6 @@ def timer_closed_notice() -> str:
         "a beautiful morning. Ameen!\n\n"
         "🌙 *Good night. Take care!*"
     )
-
-# ==============================================================
-#         Morning reminder
-# ==============================================================
-MORNING_REMINDERS = [
-    (
-        "📖 *Quranic Ayat — Surah Al-Fatiha (1:2)*\n"
-        "الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ\n"
-        "_Alhamdu lillahi Rabbil 'alameen._\n"
-        "🤍 Translation: All praise is for Allah, Lord of all worlds."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Ibrahim (14:7)*\n"
-        "لَئِن شَكَرْتُمْ لَأَزِيدَنَّكُمْ\n"
-        "_La'in shakartum la-azeedannakum._\n"
-        "🤍 Translation: If you are grateful, I will surely increase you."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Taha (20:114)*\n"
-        "وَقُل رَّبِّ زِدْنِي عِلْمًا\n"
-        "_Wa qur Rabbi zidni ilma._\n"
-        "🤍 Translation: My Lord, increase me in knowledge."
-    ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:201)*\n"
-        "رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً "
-        "وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ\n"
-        "_Rabbana atina fid-dunya hasanatan wa fil-akhirati "
-        "hasanatan wa qina adhaban-nar._\n"
-        "🤍 Translation: Our Lord, grant us good in this world "
-        "and good in the Hereafter, and protect us from the Fire."
-    ),
-    (
-        "🤲 *Morning Dua — Seeking Beneficial Knowledge*\n"
-        "اللَّهُمَّ إِنِّي أَسْأَلُكَ عِلْمًا نَافِعًا "
-        "وَرِزْقًا طَيِّبًا وَعَمَلًا مُتَقَبَّلًا\n"
-        "_Allahumma inni as'aluka ilman nafi'an, "
-        "wa rizqan tayyiban, wa amalan mutaqabbalan._\n"
-        "🤍 Translation: O Allah, I ask You for beneficial knowledge, "
-        "good provision and accepted deeds.\n"
-        "📚 Reference: Sunan Ibn Majah 925"
-    ),
-    (
-        "🤲 *Morning Dua — Protection*\n"
-        "اللَّهُمَّ بِكَ أَصْبَحْنَا وَبِكَ أَمْسَيْنَا "
-        "وَبِكَ نَحْيَا وَبِكَ نَمُوتُ وَإِلَيْكَ النُّشُورُ\n"
-        "_Allahumma bika asbahna wa bika amsayna, "
-        "wa bika nahya wa bika namootu wa ilaykan-nushoor._\n"
-        "🤍 Translation: O Allah, by You we enter the morning "
-        "and by You we enter the evening; by You we live and die, "
-        "and to You is the resurrection.\n"
-        "📚 Reference: Sunan Abi Dawud 5068"
-    ),
-]
 
 def timer_opened_notice() -> str:
     reminder = random.choice(MORNING_REMINDERS)
