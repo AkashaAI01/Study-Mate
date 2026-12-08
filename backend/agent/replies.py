@@ -1,7 +1,7 @@
-"""Every message AK sends to people, in one place so the wording is easy to edit.
+"""Professional, consistent WhatsApp messages sent by AK.
 
-WhatsApp formatting: *bold*, _italic_. Keep the emoji few and meaningful.
-"""
+Identity: AK is the assistant. Its owner is Ak Owner — Akasha.
+WhatsApp formatting: *bold*, _italic_.
 
 ONLY_ADMINS = "🔒 Only group admins can use this command."
 ONLY_OWNER = "🔒 Only my owner can use this command."
@@ -12,16 +12,27 @@ MISTAKES_NOTE = (
 )
 
 
+def with_signature(text: str) -> str:
+    """Add AK's signature once to a user-facing message."""
+    text = text.rstrip()
+    return text if text.endswith("— Akasha") else f"{text}\n\n— Akasha"
+
+
 def intro(name: str) -> str:
     return (
-        f"🤖 *{name} — Study Mate Assistant*\n"
-        f"I'm an AI assistant created by Abu Akasha. I help with study notes, files and "
-        "assignments, and I keep this group disciplined."
+        f"🤖 *{name} — AI Assistant*\n"
+        "*Owner:* Ak Owner — Akasha\n"
+        "I'm an AI assistant built and managed by Akasha. I help with approved study "
+        "materials, academic questions and group support while following the group's rules."
     )
 
 
 def greeting(name: str) -> str:
-    return f"👋 Hi, I'm {name}, an AI assistant created by Abu Akasha. Type *!help* to see what I can do."
+    return (
+        f"👋 Hello! I'm *{name}*, your AI assistant.\n"
+        "I'm here to help with approved study materials, academic questions and group support.\n"
+        "Type *!help* to see what I can do."
+    )
 
 
 def help_text(name: str) -> str:
@@ -55,17 +66,23 @@ def help_text(name: str) -> str:
 
 
 def bot_on(name: str) -> str:
-    return f"✅ *{name} is now ON* in this group.\nType *!help* to see what I can do."
+    return (
+        f"🟢 *{name} is now ON.*\n"
+        "I'm ready to assist this group whenever WhatsApp, the internet and my hosting "
+        "service are connected and operational. Type *!help* to explore my features."
+    )
 
 
 def bot_off(name: str) -> str:
     return (
-        f"⏸️ *{name} is now OFF* in this group.\nOnly my owner can switch me on again."
+        f"🔴 *{name} is now OFF* in this group.\n"
+        "I’ll stay quiet here until my owner, Ak Owner — Akasha, turns me on again."
     )
 
 
 def already(name: str, on: bool) -> str:
-    return f"ℹ️ {name} is already {'ON' if on else 'OFF'} in this group."
+    state = "ON" if on else "OFF"
+    return f"ℹ️ *{name} is already {state}* in this group. No changes were made."
 
 
 def status(
@@ -91,7 +108,7 @@ def status(
 
 
 def rule_on(label: str, noun: str, bot_admin: bool) -> str:
-    text = f"🛡️ *{label} is now ON.*\n{noun} from members will be deleted and the sender warned."
+    text = f"🛡️ *{label} is now ON.*\n{noun} from non-admin members will be removed and the sender warned."
     if not bot_admin:
         text += "\n⚠️ I'm not a group admin yet, so I can't delete anything. Please make me an admin."
     return text
@@ -134,11 +151,16 @@ def add_usage() -> str:
 
 
 def group_closed() -> str:
-    return "🔒 The group is now closed. Only admins can send messages."
+    return "🔒 *The group is now closed.* Only admins can send messages."
 
 
 def group_opened() -> str:
-    return "🔓 The group is now open. Everyone can send messages."
+    return "🔓 *The group is now open.* All members can send messages."
+
+
+def group_already(closed: bool) -> str:
+    state = "closed" if closed else "open"
+    return f"ℹ️ The group is already *{state}*. No settings were changed."
 
 
 # --- questions and answers -------------------------------------------------
@@ -147,7 +169,7 @@ def ask_off() -> str:
 
 
 def ask_on() -> str:
-    return "✅ *Questions are now ON.*\nAsk with *!ask <question>*. I answer only from this group's approved notes, and I show where the answer came from. 📚"
+    return "📚 *Academic Q&A is now ON.*\nUse *!ask <book code> <question>*. I answer from the approved study library and include source details."
 
 
 def ask_switched_off() -> str:
@@ -235,8 +257,9 @@ def materials_more(hidden: int) -> str:
     return f"… and {hidden} more file{'s' if hidden != 1 else ''}. Ask an admin if you need them."
 
 
-def library_sending(title: str) -> str:
-    return f"📤 Sending *{title}*…"
+def library_sending(title: str = "") -> str:
+    """Generic caption: never disclose the original Google Drive filename."""
+    return "📚 *Fetched from AK's Library*\n🎓 Your study material is ready!\n— Akasha"
 
 
 def library_failed() -> str:
@@ -246,9 +269,9 @@ def library_failed() -> str:
 # --- AK AI Chat ---------------------------------------------------------------------
 def chat_on() -> str:
     return (
-        "✅ *AI Chat is now ON* in this group.\n"
-        "My owner and the group admins can now chat with me normally. "
-        "Everyone else can still use my commands. 💬"
+        "💬 *AK AI Chat is now ON.*\n"
+        "The owner and group admins can now chat with me naturally. "
+        "Other members can continue using the commands available to them."
     )
 
 
@@ -340,8 +363,8 @@ def timer_same_time() -> str:
 
 def timer_on(close: str, open_: str, bot_admin: bool) -> str:
     text = (
-        f"✅ *Group timer is ON.*\nThe group closes every day at *{close}* and opens at "
-        f"*{open_}* (Pakistan time). It takes effect at the next scheduled time."
+        f"⏰ *Group timer is now ON.*\nThe group closes daily at *{close}* and opens at "
+        f"*{open_}* (Pakistan time). The schedule takes effect at the next scheduled time."
     )
     if not bot_admin:
         text += "\n⚠️ I'm not a group admin yet, so I can't open or close the group. Please make me an admin."
