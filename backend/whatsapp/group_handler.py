@@ -192,7 +192,13 @@ class GroupHandler:
             )
             return
         try:
-            self._adapter.send_text(event.chat_id, replies.with_signature(text), mentions)
+            # Keep concise permission/transport constants exact; sign normal AK replies.
+            signed = (
+                text
+                if text in {replies.ONLY_ADMINS, replies.ONLY_OWNER, replies.NEED_ADMIN, replies.SLOW_DOWN}
+                else replies.with_signature(text)
+            )
+            self._adapter.send_text(event.chat_id, signed, mentions)
         except AdapterError as err:
             logger.warning("group: could not send the reply: %s", err)
 
