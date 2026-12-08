@@ -23,8 +23,8 @@ def intro(name: str) -> str:
     return (
         f"🤖 *{name} — AI Assistant*\n"
         "*Owner:* Ak Owner — Akasha\n"
-        "I'm an AI assistant built and managed by Akasha. I help with approved study "
-        "materials, academic questions and group support while following the group's rules."
+        "I'm an AI assistant created by Abu Akasha. I help with study notes, files and "
+        "assignments, and I keep this group disciplined."
     )
 
 
