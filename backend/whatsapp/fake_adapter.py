@@ -69,6 +69,8 @@ class FakeAdapter(WhatsAppAdapter):
         if self.fail:
             raise AdapterError("fake adapter failure")
         self.closed_calls.append((chat_id, closed))
+        if chat_id in self.groups:
+            self.groups[chat_id]["announce"] = closed
 
     def group_info(self, chat_id: str) -> dict:
         if chat_id not in self.groups:
