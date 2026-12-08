@@ -192,7 +192,7 @@ class GroupHandler:
             )
             return
         try:
-            self._adapter.send_text(event.chat_id, text, mentions)
+            self._adapter.send_text(event.chat_id, replies.with_signature(text), mentions)
         except AdapterError as err:
             logger.warning("group: could not send the reply: %s", err)
 
@@ -312,6 +312,9 @@ class GroupHandler:
             return
         setting = group_service.get_setting(session, event.chat_id)
         turning_on = action in ON_WORDS
+        if bool(setting.ask_enabled) == turning_on:
+            self._ack(event, replies.ask_already(turning_on))
+            return
         setting.ask_enabled = turning_on
         group_service.log_audit(
             session,
@@ -355,7 +358,11 @@ class GroupHandler:
             self._say(event, replies.ONLY_ADMINS)
             return
         setting = group_service.get_setting(session, event.chat_id)
-        setattr(setting, column, action == "on")
+        desired = action == "on"
+        if bool(getattr(setting, column)) == desired:
+            self._ack(event, replies.rule_already(label, desired))
+            return
+        setattr(setting, column, desired)
         group_service.log_audit(
             session, event.chat_id, self._actor(event), f"{command.name}_{action}"
         )
@@ -614,6 +621,16 @@ class GroupHandler:
             return
         closing = command.name == "close"
         try:
+            current = self._adapter.group_info(event.chat_id)
+        except AdapterError as err:
+            logger.warning("open/close: could not read current group state: %s", err)
+            self._ack(event, replies.trouble())
+            return
+        current_closed = bool(current.get("announce") or current.get("closed"))
+        if current_closed == closing:
+            self._ack(event, replies.group_already(closing))
+            return
+        try:
             self._adapter.set_group_closed(event.chat_id, closing)
         except AdapterError as err:
             logger.warning("open/close: failed: %s", err)
@@ -654,7 +671,11 @@ class GroupHandler:
                 ),
             )
         elif action in {"on", "off"} and len(args) == 1:
-            setting.timer_enabled = action == "on"
+            desired = action == "on"
+            if enabled == desired:
+                self._ack(event, replies.timer_already(desired))
+                return
+            setting.timer_enabled = desired
             # Remember what the group SHOULD be right now, so switching the timer on never
             # opens or closes the group by surprise: it acts at the next scheduled time.
             setting.timer_phase = (
