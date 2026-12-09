@@ -214,7 +214,7 @@ def help_text(name: str) -> str:
         "   👑 *Master Owner only*\n"
         f"• *!{low} on / off* — switch me on or off in this group\n"
         "• *!ask on / off* — switch question answering on or off\n"
-        "• *!chat on / off* — switch AI Chat on or off (owner and admins can chat with me)\n\n"
+        "• *!chat on / off / status* — switch AI Chat on or off, or check it (owner and admins can chat with me)\n\n"
         f"{MISTAKES_NOTE}"
     )
 
@@ -528,14 +528,19 @@ def library_failed() -> str:
 # --- AK AI Chat ---------------------------------------------------------------------
 def chat_on() -> str:
     return _sign(
-        "✅ *AI Chat is now ON!*\n"
-        "💬 The Master Owner and group admins can now chat with AK directly.\n"
+        "✅ *AI Chat is now ON* in this group.\n\n"
+        "💬 I follow the group's conversation, but I only talk with my Master Owner and the "
+        "group admins: say *AK, ...*, tag me, or reply to one of my messages.\n"
+        "🧠 To follow the chat I remember recent messages for a few days.\n"
         "🔒 Other members can continue using the available commands."
     )
 
 
 def chat_off() -> str:
-    return _sign("⏸️ *AI Chat is now OFF* in this group.")
+    return _sign(
+        "⏸️ *AI Chat is now OFF* in this group.\n"
+        "🛑 I have stopped following the conversation."
+    )
 
 
 def chat_already(on: bool) -> str:
@@ -543,7 +548,7 @@ def chat_already(on: bool) -> str:
 
 
 def chat_usage() -> str:
-    return "💡 Use *!chat on* or *!chat off*."
+    return "💡 Use *!chat on*, *!chat off* or *!chat status*."
 
 
 def chat_too_long(limit: int) -> str:
@@ -814,3 +819,46 @@ def announcement(text: str) -> str:
     Deliberately unsigned: the words belong to the admin who wrote them, not to AK.
     """
     return f"*IMPORTANT Announcement*\n\n{text}"
+
+
+# --- AI Chat: status, owner protection and media ---------------------------------------
+def chat_status(on: bool, vision: bool, voice: bool, days: int) -> str:
+    return _sign(
+        "💬 *AI Chat status*\n\n"
+        f"• Status: {'✅ ON' if on else '⏸️ OFF'}\n"
+        "• I talk with: the Master Owner and group admins only\n"
+        f"• Images and stickers: {'✅ can look' if vision else '⏸️ not set up'}\n"
+        f"• Voice notes: {'✅ can listen' if voice else '⏸️ not set up'}\n"
+        f"• Recent messages are remembered for {days} days"
+    )
+
+
+def owner_protected(call_name: str) -> str:
+    return f"Nahi bhai! {call_name} mere Master Owner hain. Unki respect apni jagah! 😂❤️"
+
+
+def vision_off() -> str:
+    return "🖼️ *I can't look at pictures yet:* the vision model is not set up."
+
+
+def voice_off() -> str:
+    return "🎙️ *I can't listen to voice notes yet:* speech-to-text is not set up."
+
+
+def voice_too_long(seconds: int) -> str:
+    return f"🎙️ *That voice note is too long for me* (the limit is {seconds} seconds)."
+
+
+def media_too_large() -> str:
+    return "📎 *That file is too large* for me to open."
+
+
+def media_unavailable() -> str:
+    return (
+        "📎 *I can't open that file any more* "
+        "(it is too old, or WhatsApp no longer has it)."
+    )
+
+
+def media_failed() -> str:
+    return "⚠️ *I could not understand that file.* Please try again in a moment."

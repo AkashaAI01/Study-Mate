@@ -5,6 +5,7 @@ import {
   ActionError,
   addMember,
   deleteMessage,
+  downloadMedia,
   getGroupInfo,
   removeMember,
   sendDocument,
@@ -64,6 +65,7 @@ export function createServer({ secret, allow, getSock, getBotIds = () => [], rec
     remove: (sock, body) => removeMember(sock, body),
     add: (sock, body) => addMember(sock, body),
     group_settings: (sock, body) => setGroupMessages(sock, body),
+    download_media: (sock, body) => downloadMedia(sock, body),
     group_info: (sock, body) => getGroupInfo(sock, body),
   };
 

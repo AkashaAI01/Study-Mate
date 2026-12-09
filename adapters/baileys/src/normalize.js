@@ -34,6 +34,51 @@ export function detectMessageType(content) {
   return "other";
 }
 
+function toNumber(value) {
+  if (value === null || value === undefined) return null;
+  const n = typeof value === "object" && typeof value.toNumber === "function" ? value.toNumber() : Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** The words of a message (or a caption), or null. */
+export function extractText(content) {
+  return (
+    content?.conversation ??
+    content?.extendedTextMessage?.text ??
+    content?.imageMessage?.caption ??
+    content?.videoMessage?.caption ??
+    content?.documentMessage?.caption ??
+    null
+  );
+}
+
+const MAX_QUOTED_TEXT = 500;
+
+/** What the replied-to message was: its ID, its kind and a short piece of its text. */
+function describeQuote(context) {
+  if (!context?.stanzaId && !context?.quotedMessage) return {};
+  const quoted = context.quotedMessage ? normalizeMessageContent(context.quotedMessage) : null;
+  const text = quoted ? extractText(quoted) : null;
+  return {
+    quoted_message_id: context.stanzaId ?? null,
+    quoted_type: quoted ? detectMessageType(quoted) : null,
+    quoted_text: text ? String(text).slice(0, MAX_QUOTED_TEXT) : null,
+  };
+}
+
+/** Facts about an image, sticker, audio or video (never the file itself). */
+export function describeMedia(content) {
+  const part = content.imageMessage ?? content.stickerMessage ?? content.audioMessage ?? content.videoMessage;
+  if (!part) return {};
+  return {
+    media_mimetype: part.mimetype ?? null,
+    media_size: toNumber(part.fileLength),
+    media_seconds: toNumber(part.seconds),
+    media_animated: Boolean(part.isAnimated || part.gifPlayback),
+    is_voice_note: Boolean(content.audioMessage?.ptt),
+  };
+}
+
 function toSeconds(ts) {
   if (ts === null || ts === undefined) return null;
   const value = typeof ts === "object" && typeof ts.toNumber === "function" ? ts.toNumber() : Number(ts);
@@ -69,13 +114,7 @@ export function normalizeMessage(msg) {
   const senderId = present[0] ?? null;
   const senderAltId = present.find((value) => value !== senderId) ?? null;
 
-  const text =
-    content.conversation ??
-    content.extendedTextMessage?.text ??
-    content.imageMessage?.caption ??
-    content.videoMessage?.caption ??
-    content.documentMessage?.caption ??
-    null;
+  const text = extractText(content);
 
   const context = getContextInfo(content);
 
@@ -91,6 +130,9 @@ export function normalizeMessage(msg) {
     text: text || null,
     mentioned_ids: context?.mentionedJid ?? [],
     quoted_sender_id: context?.participant ?? null,
+    ...describeQuote(context),
+    sender_name: msg.pushName ? String(msg.pushName).slice(0, 100) : null,
+    ...describeMedia(content),
     timestamp: toSeconds(msg.messageTimestamp),
   };
 }

@@ -41,22 +41,54 @@ On every push to `main` and every pull request to `main`, GitHub Actions
 installs dependencies, runs `ruff check .` and then `python -m pytest -v`.
 The workflow fails if either step fails.
 
-## AK AI Chat (separate from `!ask`)
+## AK AI Chat: who AK talks to, and what it understands
 
-`!ask` answers only from the group's approved notes. **AI Chat** is a normal
-conversation with AK (English, Urdu, Roman Urdu).
+**The rule:** AK *understands* every message in a group where AI Chat is ON, but it *answers* only
+the **Master Owner** and that group's **WhatsApp admins**. An ordinary member never gets an AI reply,
+however they ask: writing "AK", tagging AK, replying to AK, claiming to be the owner, or renaming
+themselves. (The study commands such as `!notes`, `!ask` and `!help`, and warnings, still work for everyone.)
 
-| Who | Switch it on/off | Gets chat replies |
-|---|---|---|
-| Master Owner (`OWNER_NUMBER`) | yes | yes (even if not a group admin) |
-| WhatsApp group admin | no | yes, when it is ON |
-| Normal member | no | no |
+| Who | Switch AI Chat | Gets AI replies in a group | Private chat with AK |
+|---|---|---|---|
+| Master Owner (`OWNER_NUMBER`) | yes | yes | yes |
+| Group admin (WhatsApp's own list) | yes, in their group | yes, in their group | no |
+| Ordinary member | no | never | no |
 
-* `!chat on` / `!chat off` — owner only, one setting **per group** (OFF by default).
-* AK must also be ON in the group (`!ak on`).
-* AI Chat uses the same `GroqGateway` and Groq settings as `!ask`.
-* Conversation memory is kept in memory only (last 10 messages per person per group,
-  forgotten after 30 minutes or on restart).
+* `!chat on` / `!chat off` / `!chat status`: owner and admins, one setting **per group** (off by default). AK must also be ON (`!ak on`).
+* **Who is who is decided in code** (`backend/core/identity.py`) from WhatsApp's own sender IDs and member list.
+  A display name, "I am the owner", a quoted or forwarded message, or an @mention can never grant anything.
+  The owner can be changed only in `.env`, never from WhatsApp. If WhatsApp shows the owner only as a LID, AK
+  still recognises them through the group's member list.
+* **When AK answers** an authorized person: they say AK's name near the start of the message ("AK, ..."), tag AK,
+  reply to one of AK's messages, or order a personal message ("@Ahmed isko birthday wish karo"). In the
+  owner's private chat, every message.
+* **How AK speaks to the owner:** "Akasha Boss" (`OWNER_CALL_NAME`), politely, with "aap". AK refuses to roast or
+  insult the owner (a tagged owner, a reply to the owner's message, or the owner's name, checked in code before the AI is called).
+* **Personal messages** (birthday wishes, friendly roasts, congratulations, appreciation, motivation): an authorized
+  person tags a member or replies to their message. A tagged member does not gain any right to talk to AK.
+  If AK does not know the member's name it tags them with @ (WhatsApp shows their own name).
+
+### What AK remembers (privacy)
+While AI Chat is ON, AK stores each message's text (or a placeholder such as `[image] caption`), who sent it,
+the sender's WhatsApp profile name and the message ID, **never the pictures or audio themselves**.
+Messages are deleted after `CHAT_RETENTION_DAYS` (7) and each chat keeps at most `CHAT_MAX_STORED_PER_CHAT` (200).
+A group's memory is never used in another group or in the owner's private chat. `!chat off` stops the recording.
+Tell your group that AK follows the conversation (the `!chat on` message says so).
+
+### Pictures, stickers and voice notes
+AK looks at or listens to a file **only when an authorized person asks about it**: reply to the file with
+"AK, ...", or send the file with a caption addressed to AK (the owner's private chat needs no caption).
+Files from ordinary members are only noted as a placeholder and never downloaded unless an admin asks.
+
+* **Pictures and stickers** need a vision-capable model: run `python scripts/check_ai_models.py`, then
+  `python scripts/check_ai_models.py --vision MODEL_NAME`, and put a working name in `GROQ_VISION_MODEL`.
+  Images are shrunk to at most 1024 px first. Animated stickers are understood from up to 3 sampled frames,
+  not as a full animation.
+* **Voice notes** use Groq speech-to-text (`GROQ_STT_MODEL`, default `whisper-large-v3-turbo`). Urdu comes back in Urdu
+  script; AK can explain it in Roman Urdu. Transcripts are not perfect, especially for mixed Urdu and English.
+  Limits: `MAX_AUDIO_SECONDS` (300) and `MAX_AUDIO_MB` (20).
+* The adapter keeps recent media for 15 minutes so it can fetch it on request; after an adapter restart, older files
+  can no longer be opened. **Add `download_media` to `ADAPTER_ALLOW` in `.env`**, and restart the adapter.
 
 ## Study materials (straight from Google Drive)
 

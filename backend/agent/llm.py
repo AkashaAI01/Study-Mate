@@ -24,7 +24,12 @@ class LLMResult:
 
 
 class LLM(Protocol):
-    def complete(self, messages: list[dict], max_tokens: int = 1200) -> LLMResult: ...
+    def complete(
+        self,
+        messages: list[dict],
+        max_tokens: int = 1200,
+        temperature: float | None = None,
+    ) -> LLMResult: ...
 
 
 class GroqGateway:
@@ -47,13 +52,19 @@ class GroqGateway:
         self._max_retries = max_retries
         self._sleep = sleep
 
-    def complete(self, messages: list[dict], max_tokens: int = 1200) -> LLMResult:
+    def complete(
+        self,
+        messages: list[dict],
+        max_tokens: int = 1200,
+        temperature: float | None = None,
+    ) -> LLMResult:
+        """`temperature` defaults to a careful 0.2 (study answers); chat and jokes ask for more."""
         if not self._api_key:
             raise LLMError("GROQ_API_KEY is not set")
         body: dict = {
             "model": self._model,
             "messages": messages,
-            "temperature": 0.2,
+            "temperature": 0.2 if temperature is None else temperature,
             "max_completion_tokens": max_tokens,
         }
         if self._model.startswith("openai/gpt-oss"):

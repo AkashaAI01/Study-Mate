@@ -1,8 +1,10 @@
+import base64
+import binascii
 import time
 
 import httpx
 
-from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
+from backend.whatsapp.adapter import AdapterError, MediaFile, WhatsAppAdapter
 
 BOT_IDS_CACHE_SECONDS = 60
 
@@ -89,6 +91,17 @@ class BaileysAdapter(WhatsAppAdapter):
 
     def group_info(self, chat_id: str) -> dict:
         return self._request("POST", "/action/group_info", {"chat_id": chat_id})
+
+    def download_media(self, chat_id: str, message_id: str, max_bytes: int) -> MediaFile:
+        body = {"chat_id": chat_id, "message_id": message_id, "max_bytes": max_bytes}
+        result = self._request("POST", "/action/download_media", body)
+        try:
+            data = base64.b64decode(result["data_base64"], validate=True)
+        except (KeyError, TypeError, binascii.Error) as err:
+            raise AdapterError("the adapter sent unreadable media") from err
+        if len(data) > max_bytes:
+            raise AdapterError("the media is larger than allowed")
+        return MediaFile(data, str(result.get("mimetype") or ""))
 
     def bot_ids(self) -> list[str]:
         """The bot's IDs, cached for a minute so we do not ask on every message."""

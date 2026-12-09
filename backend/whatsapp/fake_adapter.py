@@ -1,4 +1,4 @@
-from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
+from backend.whatsapp.adapter import AdapterError, MediaFile, WhatsAppAdapter
 
 
 class FakeAdapter(WhatsAppAdapter):
@@ -13,6 +13,9 @@ class FakeAdapter(WhatsAppAdapter):
         self.sent: list[tuple[str, str]] = []
         self.sent_mentions: list[list[str]] = []
         self.sent_hidden_mentions: list[list[str]] = []
+        # (chat_id, message_id) -> (bytes, mimetype): what download_media can "download"
+        self.media: dict[tuple[str, str], tuple[bytes, str]] = {}
+        self.media_requests: list[tuple[str, str]] = []
         self.deleted: list[tuple[str, str, str | None]] = []
         self.documents: list[tuple[str, str, str]] = []
         self.removed: list[tuple[str, str]] = []
@@ -74,6 +77,18 @@ class FakeAdapter(WhatsAppAdapter):
         if chat_id not in self.groups:
             raise AdapterError("fake adapter: unknown group")
         return self.groups[chat_id]
+
+    def download_media(self, chat_id: str, message_id: str, max_bytes: int) -> MediaFile:
+        self.media_requests.append((chat_id, message_id))
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        found = self.media.get((chat_id, message_id))
+        if found is None:
+            raise AdapterError("adapter said 404: media_not_found")
+        data, mimetype = found
+        if len(data) > max_bytes:
+            raise AdapterError("adapter said 413: too_large")
+        return MediaFile(data, mimetype)
 
     def bot_ids(self) -> list[str]:
         return list(self._bot_ids)

@@ -68,6 +68,14 @@ test("the existing send_text action carries hidden mentions (no new action to en
   });
 });
 
+test("download_media is refused unless it is listed in ADAPTER_ALLOW", async () => {
+  await withServer({}, async ({ base }) => {
+    const res = await call(base, "POST", "/action/download_media", { body: { chat_id: GROUP, message_id: "M1", max_bytes: 100 } });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error, "action_disabled");
+  });
+});
+
 test("actions not in ADAPTER_ALLOW are refused (deny by default)", async () => {
   await withServer({}, async ({ base, sent }) => {
     const res = await call(base, "POST", "/action/delete", { body: { chat_id: GROUP, message_id: "M1" } });

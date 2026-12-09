@@ -1,8 +1,17 @@
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 
 class AdapterError(Exception):
     """The adapter could not do what the backend asked."""
+
+
+@dataclass(frozen=True)
+class MediaFile:
+    """A downloaded image, sticker or voice note, held in memory only."""
+
+    data: bytes
+    mimetype: str
 
 
 class WhatsAppAdapter(ABC):
@@ -52,6 +61,11 @@ class WhatsAppAdapter(ABC):
     @abstractmethod
     def group_info(self, chat_id: str) -> dict:
         """Group name, member list with admin flags, and whether the bot is an admin."""
+
+    @abstractmethod
+    def download_media(self, chat_id: str, message_id: str, max_bytes: int) -> MediaFile:
+        """Fetch the image, sticker or voice note of a recent message. Raises
+        AdapterError if it is gone, too large, or not downloadable."""
 
     @abstractmethod
     def bot_ids(self) -> list[str]:

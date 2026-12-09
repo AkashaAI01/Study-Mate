@@ -22,8 +22,15 @@ def test_personal_chat_only_answers_the_owner():
     assert len(stack.replies) == 1 and "created by Abu Akasha" in stack.replies[0]
 
 
-def test_owner_gets_a_greeting_for_other_text():
+def test_owner_chats_with_the_ai_in_private():
     stack = Stack()
+    stack.router.handle_event(personal(OWNER_PN, "hello"))
+    assert stack.replies == ["Hello! How can I help you today?"]
+
+
+def test_without_an_ai_the_owner_still_gets_the_old_greeting():
+    stack = Stack()
+    stack.router._assistant = None
     stack.router.handle_event(personal(OWNER_PN, "hello"))
     assert "*!help*" in stack.replies[0]
 

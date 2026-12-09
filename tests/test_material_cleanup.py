@@ -91,6 +91,7 @@ def test_starting_the_new_code_adds_the_new_columns_without_losing_data(old_db):
     _, engine, sessions = old_db
     columns = {c["name"] for c in inspect(engine).get_columns("materials")}
     assert "book_code" in columns
+    assert {"chat_messages", "member_names"} <= set(inspect(engine).get_table_names())  # new tables
     assert "chat_enabled" in {
         c["name"] for c in inspect(engine).get_columns("group_settings")
     }

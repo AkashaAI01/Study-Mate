@@ -9,13 +9,17 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.agent.academic_qa import QAService
-from backend.agent.chat import ChatHistory, ChatService
+from backend.agent.chat import ChatService
 from backend.agent.llm import LLMResult
 from backend.config import Settings
+from backend.core.permissions import AdminChecker
 from backend.database import init_db, session_scope
 from backend.materials.embeddings import HashingEmbedder
 from backend.materials.retrieval import VectorStore
 from backend.materials.upload import ingest_pdf
+from backend.media.vision import VisionService
+from backend.services.ai_assistant import AIAssistant
+from backend.services.conversation_memory import ConversationMemory
 from backend.whatsapp.events import IncomingEvent
 from backend.whatsapp.fake_adapter import FakeAdapter
 from backend.whatsapp.message_router import build_router
@@ -77,6 +81,21 @@ def memory_session_factory() -> sessionmaker:
     return sessionmaker(engine, expire_on_commit=False)
 
 
+class FakeTranscriber:
+    """Stands in for the speech-to-text service."""
+
+    def __init__(self, text: str = "hello"):
+        self.text = text
+        self.error: Exception | None = None
+        self.calls: list[tuple[int, str, str]] = []
+
+    def transcribe(self, data: bytes, filename: str = "voice.ogg", mimetype: str = "audio/ogg") -> str:
+        self.calls.append((len(data), filename, mimetype))
+        if self.error:
+            raise self.error
+        return self.text
+
+
 class FakeLLM:
     """A stand-in for the AI model: it returns what the test tells it to and remembers what it was asked."""
 
@@ -84,9 +103,16 @@ class FakeLLM:
         self.reply = reply
         self.error: Exception | None = None
         self.calls: list[list[dict]] = []
+        self.temperatures: list[float | None] = []
 
-    def complete(self, messages: list[dict], max_tokens: int = 1200) -> LLMResult:
+    def complete(
+        self,
+        messages: list[dict],
+        max_tokens: int = 1200,
+        temperature: float | None = None,
+    ) -> LLMResult:
         self.calls.append(messages)
+        self.temperatures.append(temperature)
         if self.error:
             raise self.error
         return LLMResult(self.reply, 100, 20)
@@ -125,9 +151,29 @@ class Stack:
         self.llm = FakeLLM()
         self.qa = QAService(self.store, self.embedder, self.llm, "AK", 0.2, 4)
         self.chat_llm = FakeLLM("Hello! How can I help you today?")  # AI Chat's own fake model
-        self.chat = ChatService(self.chat_llm, "AK", ChatHistory(10, 1800))
+        self.vision_llm = FakeLLM("A red square on a white background.")  # a fake vision model
+        self.transcriber = FakeTranscriber("Kal class nahi hogi.")
+        self.memory = ConversationMemory(200, 7)
+        self.admins = AdminChecker(self.adapter)
+        self.chat = ChatService(self.chat_llm, "AK", 600, self.settings.owner_call_name)
+        self.assistant = AIAssistant(
+            chat=self.chat,
+            memory=self.memory,
+            sessions=self.sessions,
+            adapter=self.adapter,
+            settings=self.settings,
+            admins=self.admins,
+            vision=VisionService(self.vision_llm),
+            transcriber=self.transcriber,
+        )
         self.router = build_router(
-            self.adapter, self.settings, self.sessions, self.qa, self.chat, drive=drive
+            self.adapter,
+            self.settings,
+            self.sessions,
+            self.qa,
+            self.assistant,
+            drive=drive,
+            admins=self.admins,
         )
 
     def add_material(

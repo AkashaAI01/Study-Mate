@@ -43,10 +43,25 @@ class Settings(BaseSettings):
     ask_top_k: int = 4
     # Runs the daily group timer. Tests switch it off.
     scheduler_enabled: bool = True
-    # AI Chat (separate from !ask)
+    # Old settings, no longer used. Kept only so an older .env file still loads.
     chat_history_messages: int = 10
     chat_history_ttl_seconds: int = 1800
+    # AK AI conversation. AK talks ONLY to the Master Owner and WhatsApp group admins.
     chat_max_tokens: int = 600
+    owner_call_name: str = "Akasha Boss"  # how AK addresses the Master Owner
+    owner_aliases: str = "akasha"  # comma-separated names that mean the owner (roast guard)
+    ai_private_allow: str = ""  # extra numbers allowed to chat privately (default: nobody)
+    chat_context_messages: int = 30  # how many recent group messages the AI may see
+    chat_context_max_chars: int = 6000
+    chat_retention_days: int = 7  # stored group messages are deleted after this
+    chat_max_stored_per_chat: int = 200  # ...and only this many are kept per chat
+    # Images, stickers and voice notes (vision needs a model that accepts images)
+    groq_vision_model: str = ""  # empty = off. Choose one with scripts/check_ai_models.py
+    groq_stt_model: str = "whisper-large-v3-turbo"
+    stt_language: str = ""  # empty = detect automatically; "ur" forces Urdu
+    max_image_mb: int = 5
+    max_audio_mb: int = 20
+    max_audio_seconds: int = 300
 
     model_config = SettingsConfigDict(env_file=".env")
 

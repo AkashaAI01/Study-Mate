@@ -158,7 +158,8 @@ test("sendText passes valid mentions and rejects bad ones", async () => {
   await rejects(sendText(sock, { chat_id: GROUP, text: "hi", mentions: "x" }), 400, "bad_request");
 });
 
-import { addMember, setGroupMessages } from "../src/actions.js";
+import { addMember, downloadMedia, setGroupMessages } from "../src/actions.js";
+import { createMediaStore } from "../src/media.js";
 
 test("addMember builds the phone-number ID and returns WhatsApp's answers", async () => {
   const sock = fakeSock();
@@ -183,4 +184,53 @@ test("setGroupMessages closes and opens the group", async () => {
   await setGroupMessages(sock, { chat_id: GROUP, closed: false });
   assert.deepEqual(calls, [[GROUP, "announcement"], [GROUP, "not_announcement"]]);
   await rejects(setGroupMessages(sock, { chat_id: GROUP, closed: "yes" }), 400, "bad_request");
+});
+// ---- download_media -------------------------------------------------------------------------
+function storeWith(message) {
+  const store = createMediaStore();
+  store.remember({ key: { remoteJid: GROUP, id: "M1" }, message });
+  return store;
+}
+
+test("download_media returns the remembered file as base64", async () => {
+  const store = storeWith({ audioMessage: { mimetype: "audio/ogg; codecs=opus", fileLength: 5 } });
+  const seen = [];
+  const download = async (msg, type, options, ctx) => {
+    seen.push({ id: msg.key.id, type, reupload: typeof ctx.reuploadRequest });
+    return Buffer.from("OggS!");
+  };
+  const sock = { updateMediaMessage: () => {}, logger: {} };
+  const result = await downloadMedia(sock, { chat_id: GROUP, message_id: "M1", max_bytes: 1000 }, { store, download });
+  assert.deepEqual(result, { mimetype: "audio/ogg; codecs=opus", size: 5, data_base64: Buffer.from("OggS!").toString("base64") });
+  assert.deepEqual(seen, [{ id: "M1", type: "buffer", reupload: "function" }]);
+});
+
+test("download_media refuses what is unknown, expired or too big, before wasting a download", async () => {
+  const store = storeWith({ imageMessage: { mimetype: "image/jpeg", fileLength: 5000 } });
+  let downloads = 0;
+  const download = async () => {
+    downloads += 1;
+    return Buffer.alloc(10);
+  };
+  const sock = { logger: {} };
+  await rejects(downloadMedia(sock, { chat_id: GROUP, message_id: "NOPE", max_bytes: 100 }, { store, download }), 404, "media_not_found");
+  await rejects(downloadMedia(sock, { chat_id: "120363000000000001@g.us", message_id: "M1", max_bytes: 100 }, { store, download }), 404, "media_not_found");
+  await rejects(downloadMedia(sock, { chat_id: GROUP, message_id: "M1", max_bytes: 100 }, { store, download }), 413, "too_large");
+  assert.equal(downloads, 0); // the declared size was already too large
+  const liar = storeWith({ imageMessage: { mimetype: "image/jpeg", fileLength: 1 } });
+  const big = async () => Buffer.alloc(500);
+  await rejects(downloadMedia(sock, { chat_id: GROUP, message_id: "M1", max_bytes: 100 }, { store: liar, download: big }), 413, "too_large");
+});
+
+test("download_media checks its inputs", async () => {
+  const store = storeWith({ imageMessage: {} });
+  const download = async () => Buffer.alloc(1);
+  const sock = { logger: {} };
+  const bad = (body) => downloadMedia(sock, body, { store, download });
+  await rejects(bad({ chat_id: "nope", message_id: "M1", max_bytes: 10 }), 400, "bad_request");
+  await rejects(bad({ chat_id: GROUP, message_id: "", max_bytes: 10 }), 400, "bad_request");
+  await rejects(bad({ chat_id: GROUP, message_id: 5, max_bytes: 10 }), 400, "bad_request");
+  await rejects(bad({ chat_id: GROUP, message_id: "M1", max_bytes: 0 }), 400, "bad_request");
+  await rejects(bad({ chat_id: GROUP, message_id: "M1", max_bytes: 1.5 }), 400, "bad_request");
+  await rejects(bad({ chat_id: GROUP, message_id: "M1", max_bytes: 31 * 1024 * 1024 }), 400, "bad_request");
 });

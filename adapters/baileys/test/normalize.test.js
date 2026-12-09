@@ -120,3 +120,82 @@ test("message types: sticker, gif, text, media and group status", () => {
   assert.equal(detectMessageType({ groupStatusMentionMessage: {} }), "group_status");
   assert.equal(detectMessageType({ somethingNew: {} }), "other");
 });
+test("the sender's WhatsApp profile name is forwarded, never used as identity", () => {
+  assert.equal(normalizeMessage(groupMsg({ pushName: "Ali Khan" })).sender_name, "Ali Khan");
+  assert.equal(normalizeMessage(groupMsg()).sender_name, null);
+  const event = normalizeMessage(groupMsg({ pushName: "Owner" }));
+  assert.equal(event.sender_id, SENDER_PN); // the name changes nothing about who sent it
+});
+
+test("a reply carries the quoted message id, kind and a short piece of its text", () => {
+  const msg = groupMsg({
+    message: {
+      extendedTextMessage: {
+        text: "isne kya kaha?",
+        contextInfo: { stanzaId: "Q1", participant: SENDER_LID, quotedMessage: { conversation: "original words" } },
+      },
+    },
+  });
+  const event = normalizeMessage(msg);
+  assert.equal(event.quoted_message_id, "Q1");
+  assert.equal(event.quoted_type, "text");
+  assert.equal(event.quoted_text, "original words");
+  assert.equal(event.quoted_sender_id, SENDER_LID);
+});
+
+test("a reply to a picture or a voice note says what kind of message it was", () => {
+  const reply = (quotedMessage) =>
+    normalizeMessage(
+      groupMsg({ message: { extendedTextMessage: { text: "AK?", contextInfo: { stanzaId: "Q2", quotedMessage } } } }),
+    );
+  const image = reply({ imageMessage: { caption: "my cat", mimetype: "image/jpeg" } });
+  assert.equal(image.quoted_type, "image");
+  assert.equal(image.quoted_text, "my cat");
+  const voice = reply({ audioMessage: { mimetype: "audio/ogg", ptt: true } });
+  assert.equal(voice.quoted_type, "audio");
+  assert.equal(voice.quoted_text, null);
+  assert.equal(reply({ stickerMessage: {} }).quoted_type, "sticker");
+});
+
+test("a very long quoted text is cut to 500 characters", () => {
+  const long = "x".repeat(5000);
+  const msg = groupMsg({
+    message: { extendedTextMessage: { text: "hm", contextInfo: { stanzaId: "Q3", quotedMessage: { conversation: long } } } },
+  });
+  assert.equal(normalizeMessage(msg).quoted_text.length, 500);
+});
+
+test("media facts are forwarded without the file itself", () => {
+  const voice = normalizeMessage(
+    groupMsg({ message: { audioMessage: { mimetype: "audio/ogg; codecs=opus", fileLength: 12345, seconds: 7, ptt: true } } }),
+  );
+  assert.equal(voice.message_type, "audio");
+  assert.equal(voice.media_mimetype, "audio/ogg; codecs=opus");
+  assert.equal(voice.media_size, 12345);
+  assert.equal(voice.media_seconds, 7);
+  assert.equal(voice.is_voice_note, true);
+  assert.equal(voice.media_animated, false);
+
+  const sticker = normalizeMessage(groupMsg({ message: { stickerMessage: { mimetype: "image/webp", isAnimated: true } } }));
+  assert.equal(sticker.media_animated, true);
+  assert.equal(sticker.is_voice_note, false);
+
+  const gif = normalizeMessage(groupMsg({ message: { videoMessage: { mimetype: "video/mp4", gifPlayback: true } } }));
+  assert.equal(gif.media_animated, true);
+
+  const image = normalizeMessage(
+    groupMsg({ message: { imageMessage: { mimetype: "image/jpeg", fileLength: { toNumber: () => 99 }, caption: "hi" } } }),
+  );
+  assert.equal(image.media_size, 99); // a protobuf Long number works too
+  assert.equal(image.text, "hi");
+
+  const audioFile = normalizeMessage(groupMsg({ message: { audioMessage: { mimetype: "audio/mpeg" } } }));
+  assert.equal(audioFile.is_voice_note, false);
+});
+
+test("a plain text message has no media facts", () => {
+  const event = normalizeMessage(groupMsg());
+  assert.equal(event.media_mimetype, undefined);
+  assert.equal(event.media_size, undefined);
+  assert.equal(event.quoted_message_id, undefined);
+});

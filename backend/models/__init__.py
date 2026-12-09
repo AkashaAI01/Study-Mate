@@ -2,5 +2,14 @@
 
 from backend.models.group import AuditLog, GroupSetting, GroupWarning
 from backend.models.material import Material, MaterialGroup
+from backend.models.message import ChatMessage, MemberName
 
-__all__ = ["AuditLog", "GroupSetting", "GroupWarning", "Material", "MaterialGroup"]
+__all__ = [
+    "AuditLog",
+    "ChatMessage",
+    "GroupSetting",
+    "GroupWarning",
+    "Material",
+    "MaterialGroup",
+    "MemberName",
+]

@@ -1,7 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { jidNormalizedUser } from "@whiskeysockets/baileys";
+import { downloadMediaMessage, jidNormalizedUser } from "@whiskeysockets/baileys";
+
+import { mediaPart, mediaStore } from "./media.js";
 
 export class ActionError extends Error {
   constructor(status, code, detail) {
@@ -134,6 +136,31 @@ export async function setGroupMessages(sock, { chat_id, closed }) {
   if (typeof closed !== "boolean") throw new ActionError(400, "bad_request", "closed must be true or false");
   await sock.groupSettingUpdate(chat_id, closed ? "announcement" : "not_announcement");
   return { closed };
+}
+
+const MAX_DOWNLOAD_BYTES = 30 * 1024 * 1024;
+
+/** Download one remembered image, sticker or voice note and return it as base64. */
+export async function downloadMedia(
+  sock,
+  { chat_id, message_id, max_bytes },
+  { store = mediaStore, download = downloadMediaMessage } = {},
+) {
+  requireChat(chat_id);
+  if (typeof message_id !== "string" || !message_id || message_id.length > 200) {
+    throw new ActionError(400, "bad_request", "message_id must be a non-empty string");
+  }
+  if (!Number.isInteger(max_bytes) || max_bytes < 1 || max_bytes > MAX_DOWNLOAD_BYTES) {
+    throw new ActionError(400, "bad_request", `max_bytes must be a whole number up to ${MAX_DOWNLOAD_BYTES}`);
+  }
+  const msg = store.get(chat_id, message_id);
+  if (!msg) throw new ActionError(404, "media_not_found", "that media is no longer available");
+  const part = mediaPart(msg.message);
+  const declared = Number(part?.fileLength?.toNumber?.() ?? part?.fileLength ?? 0);
+  if (declared > max_bytes) throw new ActionError(413, "too_large", "the file is larger than allowed");
+  const buffer = await download(msg, "buffer", {}, { logger: sock.logger, reuploadRequest: sock.updateMediaMessage });
+  if (buffer.length > max_bytes) throw new ActionError(413, "too_large", "the file is larger than allowed");
+  return { mimetype: part?.mimetype ?? "", size: buffer.length, data_base64: buffer.toString("base64") };
 }
 
 export async function getGroupInfo(sock, { chat_id }) {

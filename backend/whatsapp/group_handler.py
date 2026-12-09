@@ -8,9 +8,9 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.agent import replies
 from backend.agent.academic_qa import QAService
-from backend.agent.chat import ChatService
 from backend.agent.prompts import MAX_CHAT_CHARS, MAX_QUESTION_CHARS
 from backend.config import Settings
+from backend.core.identity import Speaker, resolve_group_speaker
 from backend.core.logging import mask_id
 from backend.core.pending import (
     MENU_TTL_SECONDS,
@@ -23,9 +23,11 @@ from backend.database import session_scope
 from backend.materials.categories import CATEGORY_LABELS, MENU_CHOICES
 from backend.materials.drive import DriveError
 from backend.services import group_service, group_timer, material_service
+from backend.services.ai_assistant import AIAssistant, is_addressed_to_ak
 from backend.services.drive_knowledge import DriveKnowledge, IndexReport
 from backend.services.drive_library import DriveLibrary
 from backend.services.material_service import MaterialInfo
+from backend.services.personalized import is_personal_instruction
 from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent, jid_user
 
@@ -35,7 +37,9 @@ WARNING_LIMIT = 3  # group status posts: warn only
 STICKER_WARNING_LIMIT = 5  # stickers and GIFs: the 5th warning removes the member
 RULE_LIMITS = {"sticker": STICKER_WARNING_LIMIT, "groupstatus": WARNING_LIMIT}
 AUTO_KICK_RULES = {"sticker"}  # rules whose limit removes the member
-MAX_ANNOUNCEMENT_CHARS = 3900  # the adapter allows 4000 characters including the heading
+MAX_ANNOUNCEMENT_CHARS = (
+    3900  # the adapter allows 4000 characters including the heading
+)
 TAGALL_COOLDOWN_SECONDS = 60
 ON_WORDS = {"on", "start"}
 OFF_WORDS = {"off", "stop"}
@@ -96,7 +100,9 @@ def parse_command(text: str, agent_name: str) -> Command | None:
             return None
         name, words = words[1].lower(), words[1:]
     # Compact forms: !stickeron, !stickeroff, !groupstatuson, !akon, !botoff, !askon
-    match = re.fullmatch(r"(sticker|groupstatus|ak|bot|ask|chat)(on|off|start|stop)", name)
+    match = re.fullmatch(
+        r"(sticker|groupstatus|ak|bot|ask|chat)(on|off|start|stop)", name
+    )
     if match:
         return Command(_canonical(match.group(1), agent_name), (match.group(2),))
     return Command(_canonical(name, agent_name), tuple(w.lower() for w in words[1:]))
@@ -142,7 +148,7 @@ class GroupHandler:
         session_factory: sessionmaker,
         admins: AdminChecker,
         qa: QAService,
-        chat: ChatService | None = None,
+        assistant: AIAssistant | None = None,
         pending: PendingSelections | None = None,
         recent: RecentMessageIds | None = None,
         drive: DriveLibrary | None = None,
@@ -160,12 +166,16 @@ class GroupHandler:
         self._ask_user = SlidingWindowLimiter(ASK_PER_USER_PER_MINUTE, 60)
         self._ask_group = SlidingWindowLimiter(ASK_PER_GROUP_PER_MINUTE, 60)
         self._files_user = SlidingWindowLimiter(FILES_PER_USER_PER_MINUTE, 60)
-        self._chat = chat  # AK AI Chat; None means the feature is not available
+        self._assistant = (
+            assistant  # AK AI Chat; None means the feature is not available
+        )
         self._chat_user = SlidingWindowLimiter(CHAT_PER_USER_PER_MINUTE, 60)
         self._pending = pending or PendingSelections()  # !notes menus waiting for 1/2/3
         self._recent = recent or RecentMessageIds()  # duplicate protection
         self._drive = drive  # study materials from Google Drive; None = not connected
-        self._knowledge = knowledge  # !ask answers from Drive books; None = old behaviour
+        self._knowledge = (
+            knowledge  # !ask answers from Drive books; None = old behaviour
+        )
         self._tagall_limiter = SlidingWindowLimiter(1, TAGALL_COOLDOWN_SECONDS)
         self._now = group_timer.local_now  # tests replace this clock
 
@@ -242,6 +252,24 @@ class GroupHandler:
         with session_scope(self._sessions) as session:
             setting = group_service.get_setting(session, event.chat_id)
 
+            # AI Chat: AK UNDERSTANDS every member's message (it is remembered), but it
+            # only ANSWERS the Master Owner and this group's admins (decided here, in code).
+            speaker: Speaker | None = None
+            member = ""
+            duplicate = False
+            if (
+                setting.bot_enabled
+                and setting.chat_enabled
+                and self._assistant is not None
+                and command is None
+                and event.message_type != "group_status"
+            ):
+                speaker = resolve_group_speaker(self._settings, self._admins, event)
+                member = self._member_key(event)
+                duplicate = not self._assistant.observe(
+                    event, sender_key=member, role=speaker.role, session=session
+                )
+
             if command and command.name == "ak":
                 self._power(event, command, session)
             elif not setting.bot_enabled:
@@ -251,7 +279,9 @@ class GroupHandler:
             elif event.message_type == "group_status":
                 self._enforce(event, session, "groupstatus")
             elif command is None:
-                deferred = self._plain_message(event, text, session)
+                deferred = self._plain_message(
+                    event, text, session, speaker, member, duplicate
+                )
             else:
                 handler = {
                     "help": self._help,
@@ -456,7 +486,12 @@ class GroupHandler:
             )
             return
         group_service.log_audit(
-            session, event.chat_id, "AK", "autokick", member, outcome=f"failed: {reason}"
+            session,
+            event.chat_id,
+            "AK",
+            "autokick",
+            member,
+            outcome=f"failed: {reason}",
         )
         admins = self._admins.admin_ids(event.chat_id, exclude=self._safe_bot_ids())
         self._say(
@@ -666,9 +701,7 @@ class GroupHandler:
             )
             self._ack(
                 event,
-                replies.timer_on(
-                    close, open_, self._admins.bot_is_admin(event.chat_id)
-                )
+                replies.timer_on(close, open_, self._admins.bot_is_admin(event.chat_id))
                 if action == "on"
                 else replies.timer_off(),
             )
@@ -706,7 +739,9 @@ class GroupHandler:
         if not self._may_manage(event):
             self._say(event, replies.ONLY_ADMINS)
             return None
-        text = rest_of_command(event.text or "")  # exactly as typed: case, Urdu, line breaks
+        text = rest_of_command(
+            event.text or ""
+        )  # exactly as typed: case, Urdu, line breaks
         if not text:
             self._ack(event, replies.tagall_usage())
             return None
@@ -734,7 +769,12 @@ class GroupHandler:
                 outcome = "failed: send"
         with session_scope(self._sessions) as session:
             group_service.log_audit(
-                session, event.chat_id, actor, "tagall", str(len(members or [])), outcome
+                session,
+                event.chat_id,
+                actor,
+                "tagall",
+                str(len(members or [])),
+                outcome,
             )
         if outcome != "ok":
             self._ack(event, replies.tagall_failed())
@@ -847,15 +887,27 @@ class GroupHandler:
     def _chat_switch(
         self, event: IncomingEvent, command: Command, session: Session
     ) -> None:
-        """!chat on / !chat off. Only the Master Owner, and only for this group."""
-        if not self._is_owner(event):
-            self._say(event, replies.ONLY_OWNER)
+        """!chat on | off | status: the Master Owner and this group's admins, per group."""
+        if not self._may_manage(event):
+            self._say(event, replies.ONLY_ADMINS)
             return
         action = command.args[0] if len(command.args) == 1 else ""
+        setting = group_service.get_setting(session, event.chat_id)
+        if action == "status":
+            assistant = self._assistant
+            self._ack(
+                event,
+                replies.chat_status(
+                    bool(setting.chat_enabled),
+                    bool(assistant and assistant.vision_enabled),
+                    bool(assistant and assistant.voice_enabled),
+                    self._settings.chat_retention_days,
+                ),
+            )
+            return
         if action not in ON_WORDS | OFF_WORDS:
             self._say(event, replies.chat_usage())
             return
-        setting = group_service.get_setting(session, event.chat_id)
         turning_on = action in ON_WORDS
         if bool(setting.chat_enabled) == turning_on:
             self._ack(event, replies.chat_already(turning_on))
@@ -870,10 +922,17 @@ class GroupHandler:
         self._ack(event, replies.chat_on() if turning_on else replies.chat_off())
 
     def _plain_message(
-        self, event: IncomingEvent, text: str, session: Session
+        self,
+        event: IncomingEvent,
+        text: str,
+        session: Session,
+        speaker: Speaker | None = None,
+        member: str = "",
+        duplicate: bool = False,
     ) -> Deferred:
-        """An ordinary message (not a command): a reply to the !notes menu, or an AI Chat
-        message from the owner or an admin. AK no longer sends a greeting when it is tagged."""
+        """An ordinary (non-command) message: a reply to the !notes menu, or, if the
+        speaker is the Master Owner or a group admin and talks TO AK, an AI answer.
+        Everyone else gets silence: no greeting, no answer."""
         if event.message_type == "text" and text:
             message_key = (
                 f"{event.chat_id}:{event.provider_message_id}"
@@ -882,19 +941,28 @@ class GroupHandler:
             )
             if self._recent.already_seen(message_key):
                 return None  # WhatsApp delivered this message twice
-            member = self._member_key(event)
-            if text in MENU_CHOICES and self._pending.has(event.chat_id, member):
-                book_code = self._pending.take(event.chat_id, member)
+            menu_user = member or self._member_key(event)
+            if text in MENU_CHOICES and self._pending.has(event.chat_id, menu_user):
+                book_code = self._pending.take(event.chat_id, menu_user)
                 if book_code:
                     return self._fetch_materials(
                         event, session, MENU_CHOICES[text], book_code
                     )
-            setting = group_service.get_setting(session, event.chat_id)
-            if setting.chat_enabled and self._chat and self._may_manage(event):
-                return self._chat_reply(event, text, member)
-        return None  # anything else, including a tag or "AK," from a member: no reply
+        if duplicate or speaker is None or not text:
+            return None
+        if not speaker.can_receive_ai_reply:  # the one gate in front of every AI answer
+            return None
+        bots = {jid_user(i) for i in self._safe_bot_ids()}
+        if not (
+            is_addressed_to_ak(event, text, bots, self._name)
+            or is_personal_instruction(event, text, bots)
+        ):
+            return None  # AK does not answer everything: only when it is addressed
+        return self._ai_reply(event, text, speaker, member)
 
-    def _chat_reply(self, event: IncomingEvent, text: str, member: str) -> Deferred:
+    def _ai_reply(
+        self, event: IncomingEvent, text: str, speaker: Speaker, member: str
+    ) -> Deferred:
         if len(text) > MAX_CHAT_CHARS:
             self._say(event, replies.chat_too_long(MAX_CHAT_CHARS))
             return None
@@ -902,14 +970,23 @@ class GroupHandler:
         if not self._chat_user.allow(key):
             self._say(event, replies.SLOW_DOWN)
             return None
-        return lambda: self._finish_chat(event, key, text)
+        return lambda: self._finish_ai(event, text, speaker, member)
 
-    def _finish_chat(self, event: IncomingEvent, key: str, text: str) -> None:
-        result = self._chat.reply(key, text)  # the slow part: waits for the AI model
-        if result.status == "replied":
-            self._say(event, result.text, notice=True)
-        else:
+    def _finish_ai(
+        self, event: IncomingEvent, text: str, speaker: Speaker, member: str
+    ) -> None:
+        try:  # the slow part: downloads, the vision model and the language model
+            reply = self._assistant.respond(
+                event, speaker, sender_key=member, text=text
+            )
+        except Exception:
+            logger.exception("AI reply failed")
+            reply = None
+        if reply is None:
             self._say(event, replies.trouble(), notice=True)
+            return
+        self._say(event, reply.text, reply.mentions or None, notice=True)
+        self._assistant.remember_reply(event.chat_id, reply.text)
 
     # -- study materials ---------------------------------------------------------
     @staticmethod
@@ -986,7 +1063,9 @@ class GroupHandler:
                 self._say(event, replies.library_failed(), notice=True)
                 return
             title = file.name[:-4] if file.name.lower().endswith(".pdf") else file.name
-            info = MaterialInfo(0, title, book_code, 0, stored_name, book_code, category)
+            info = MaterialInfo(
+                0, title, book_code, 0, stored_name, book_code, category
+            )
             if not self._send_file(event, info):
                 return  # stop at the first failure instead of repeating the error
         if len(files) > len(shown):

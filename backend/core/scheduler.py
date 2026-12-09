@@ -6,7 +6,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from backend.config import settings
-from backend.database import SessionLocal
+from backend.database import SessionLocal, session_scope
+from backend.services.conversation_memory import ConversationMemory
 from backend.services.group_timer import GroupTimerService, get_timezone
 from backend.whatsapp.baileys_adapter import BaileysAdapter
 
@@ -21,6 +22,18 @@ def build_group_timer_service() -> GroupTimerService:
     return GroupTimerService(adapter, SessionLocal)
 
 
+def purge_old_messages() -> None:
+    """Forget remembered chat messages older than CHAT_RETENTION_DAYS (and keep each
+    chat to its newest CHAT_MAX_STORED_PER_CHAT)."""
+    memory = ConversationMemory(
+        settings.chat_max_stored_per_chat, settings.chat_retention_days
+    )
+    with session_scope(SessionLocal) as session:
+        old, extra = memory.purge(session)
+    if old or extra:
+        logger.info("memory: forgot %s old and %s surplus messages", old, extra)
+
+
 def start_scheduler(service: GroupTimerService) -> BackgroundScheduler:
     """Run service.tick() at the 5th second of every minute (Asia/Karachi).
     max_instances=1 and coalesce: a slow tick is never run twice at once, and ticks
@@ -33,6 +46,15 @@ def start_scheduler(service: GroupTimerService) -> BackgroundScheduler:
         max_instances=1,
         coalesce=True,
         misfire_grace_time=30,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        purge_old_messages,
+        CronTrigger(hour=4, minute=15, timezone=get_timezone()),
+        id="memory_purge",
+        max_instances=1,
+        coalesce=True,
+        misfire_grace_time=3600,
         replace_existing=True,
     )
     scheduler.start()

@@ -130,3 +130,38 @@ def test_send_document_sends_the_path_name_and_caption(monkeypatch):
         "file_name": "Notes.pdf",
         "caption": "Here you go",
     }
+
+# ---- download_media ----------------------------------------------------------------------
+def test_download_media_asks_for_one_file_and_decodes_it(monkeypatch):
+    import base64
+
+    from backend.whatsapp.adapter import MediaFile
+
+    payload = {"ok": True, "mimetype": "audio/ogg; codecs=opus", "size": 5, "data_base64": base64.b64encode(b"OggS!").decode()}
+    adapter, fake = make(monkeypatch, body=payload)
+    assert adapter.download_media("1@g.us", "M1", 1000) == MediaFile(b"OggS!", "audio/ogg; codecs=opus")
+    method, url, headers, body = fake.calls[0]
+    assert (method, url) == ("POST", "http://127.0.0.1:3001/action/download_media")
+    assert body == {"chat_id": "1@g.us", "message_id": "M1", "max_bytes": 1000}
+    assert headers["X-Adapter-Secret"] == "s3cret" or "s3cret" in str(headers)
+
+
+def test_download_media_rejects_unreadable_or_oversized_answers(monkeypatch):
+    adapter, _ = make(monkeypatch, body={"ok": True, "mimetype": "x", "data_base64": "###not base64###"})
+    with pytest.raises(AdapterError, match="unreadable media"):
+        adapter.download_media("1@g.us", "M1", 1000)
+    adapter, _ = make(monkeypatch, body={"ok": True, "mimetype": "x"})
+    with pytest.raises(AdapterError, match="unreadable media"):
+        adapter.download_media("1@g.us", "M1", 1000)
+    import base64
+
+    big = {"ok": True, "mimetype": "x", "data_base64": base64.b64encode(b"x" * 50).decode()}
+    adapter, _ = make(monkeypatch, body=big)
+    with pytest.raises(AdapterError, match="larger than allowed"):
+        adapter.download_media("1@g.us", "M1", 10)
+
+
+def test_download_media_reports_the_adapters_refusals(monkeypatch):
+    adapter, _ = make(monkeypatch, status=404, body={"ok": False, "error": "media_not_found", "message": "gone"})
+    with pytest.raises(AdapterError):
+        adapter.download_media("1@g.us", "M1", 1000)
