@@ -276,6 +276,17 @@ def test_the_chat_uses_a_livelier_temperature_than_study_answers():
     stack.as_owner("AK, hello")
     assert stack.chat_llm.temperatures == [0.7]
 
+def test_the_prompt_answers_the_current_message_instead_of_falling_back_to_a_greeting():
+    stack = ready()
+    stack.as_owner("AK, explain recursion in one sentence")
+    rules = system_prompt(stack)
+    message = user_prompt(stack)
+    assert "Treat it as the current request; use RECENT CHAT only as background" in rules
+    assert "Greet the speaker only when their current message is a greeting" in rules
+    assert "Do not repeat your previous answer or reuse a default greeting" in rules
+    assert "SPEAKER'S MESSAGE TO YOU: AK, explain recursion in one sentence" in message
+
+
 
 def test_a_model_failure_gives_a_polite_message_and_is_not_remembered():
     stack = ready()
