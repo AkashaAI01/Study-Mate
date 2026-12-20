@@ -27,6 +27,12 @@ class GroupSetting(Base):
     timer_open: Mapped[str] = mapped_column(String, default="07:00")
     timer_phase: Mapped[str] = mapped_column(String, default="")  # last applied: closed/open
     timer_failures: Mapped[int] = mapped_column(Integer, default=0)
+    # Daily Ayat / Dua reminders (23:00 night, 07:00 morning, Asia/Karachi)
+    reminder_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    reminder_night_sent: Mapped[str] = mapped_column(String, default="")  # last date sent
+    reminder_morning_sent: Mapped[str] = mapped_column(String, default="")
+    reminder_night_deck: Mapped[str] = mapped_column(String, default="")  # shuffled, JSON
+    reminder_morning_deck: Mapped[str] = mapped_column(String, default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_now, onupdate=_now
     )

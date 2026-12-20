@@ -8,143 +8,517 @@ Signature: messages that speak as AK end with ``SIGNATURE`` ("— Akasha"). Alwa
 warnings are left unsigned on purpose so busy groups are not flooded with footers.
 """
 
-from datetime import datetime, timedelta, timezone
+SIGNATURE = "> Powered by Akasha ⚡"
 
-SIGNATURE = "— Akasha"
+# ==============================================================
+#         Daily reminders (!dailyreminder)
+# ==============================================================
+# Every group that switches !dailyreminder on gets one of these at 23:00 (night) and
+# one at 07:00 (morning), picked from a shuffled deck (see services/reminder_service.py).
 
-# Pakistan is UTC+5 all year (no daylight saving), so a fixed offset needs no tz database.
-_PAKISTAN = timezone(timedelta(hours=5))
+
+def _quran(title, arabic, transliteration, translation, reference):
+    return (
+        f"📖 *Quranic Ayat — {title}*\n"
+        f"{arabic}\n"
+        f"_{transliteration}_\n"
+        f"🤍 Translation: {translation}\n"
+        f"📚 Reference: {reference}"
+    )
+
+
+def _hadith(title, arabic, transliteration, translation, reference, note=None):
+    message = (
+        f"🤲 *Masnoon Dua — {title}*\n"
+        f"{arabic}\n"
+        f"_{transliteration}_\n"
+        f"🤍 Translation: {translation}\n"
+    )
+
+    if note:
+        message += f"📌 {note}\n"
+
+    message += f"📚 Reference: {reference}"
+    return message
+
+
+# ==============================================================
+# NIGHT REMINDERS — 20
+# 10 Quranic Ayat + 10 Sunnah Reminders
+# ==============================================================
 
 NIGHT_REMINDERS = [
-    (
-        "📖 *Quranic Ayat — Surah Ar-Ra'd (13:28)*\n"
-        "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ\n"
-        "_Allazeena aamanoo wa tatma'innu quloobuhum bizikrillah._\n"
-        "🤍 Translation: Surely, in the remembrance of Allah "
-        "do hearts find comfort."
+    # 1
+    _quran(
+        "Surah Ar-Ra'd (13:28)",
+        "الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُم بِذِكْرِ اللَّهِ ۗ "
+        "أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ",
+        "Allazeena aamanoo wa tatma'innu quloobuhum bizikrillah. "
+        "Ala bizikrillahi tatma'innul quloob.",
+        "Surely, in the remembrance of Allah do hearts find comfort.",
+        "Quran 13:28",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Ash-Sharh (94:5–6)*\n"
-        "فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا\n"
-        "_Fa inna ma'al usri yusra. Inna ma'al usri yusra._\n"
-        "🤍 Translation: Indeed, with hardship comes ease."
+    # 2
+    _quran(
+        "Surah Ash-Sharh (94:5–6)",
+        "فَإِنَّ مَعَ الْعُسْرِ يُسْرًا ۝ إِنَّ مَعَ الْعُسْرِ يُسْرًا",
+        "Fa inna ma'al usri yusra. Inna ma'al usri yusra.",
+        "Indeed, with hardship comes ease.",
+        "Quran 94:5–6",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:286)*\n"
-        "لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا\n"
-        "_La yukallifullahu nafsan illa wus'aha._\n"
-        "🤍 Translation: Allah does not burden a soul "
-        "beyond what it can bear."
+    # 3
+    _quran(
+        "Surah Al-Baqarah (2:286)",
+        "لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا",
+        "La yukallifullahu nafsan illa wus'aha.",
+        "Allah does not burden a soul beyond what it can bear.",
+        "Quran 2:286",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:152)*\n"
-        "فَاذْكُرُونِي أَذْكُرْكُمْ وَاشْكُرُوا لِي وَلَا تَكْفُرُونِ\n"
-        "_Fazkurooni azkurkum washkuroo lee wa la takfuroon._\n"
-        "🤍 Translation: Remember Me; I will remember you. "
-        "Be grateful to Me and do not deny Me."
+    # 4
+    _quran(
+        "Surah Al-Baqarah (2:152)",
+        "فَاذْكُرُونِي أَذْكُرْكُمْ وَاشْكُرُوا لِي وَلَا تَكْفُرُونِ",
+        "Fazkurooni azkurkum washkuroo lee wa la takfuroon.",
+        "Remember Me; I will remember you. Be grateful to Me "
+        "and do not be ungrateful to Me.",
+        "Quran 2:152",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Az-Zumar (39:53)*\n"
-        "لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ\n"
-        "_La taqnatoo mir rahmatillah._\n"
-        "🤍 Translation: Do not despair of the mercy of Allah."
+    # 5
+    _quran(
+        "Surah Az-Zumar (39:53)",
+        "لَا تَقْنَطُوا مِن رَّحْمَةِ اللَّهِ",
+        "La taqnatoo mir rahmatillah.",
+        "Do not despair of the mercy of Allah.",
+        "Quran 39:53",
     ),
+    # 6
+    _quran(
+        "Ayat-ul-Kursi — Surah Al-Baqarah (2:255)",
+        "اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ",
+        "Allahu la ilaha illa huwal Hayyul Qayyoom.",
+        "Allah — there is no deity except Him, the Ever-Living, the Sustainer of all.",
+        "Quran 2:255",
+    ),
+    # 7
+    _quran(
+        "Surah Al-Baqarah (2:285)",
+        "آمَنَ الرَّسُولُ بِمَا أُنزِلَ إِلَيْهِ مِن رَّبِّهِ وَالْمُؤْمِنُونَ",
+        "Aamanar rasoolu bima unzila ilayhi mir rabbihi wal muminoon.",
+        "The Messenger believes in what has been revealed to him "
+        "from his Lord, and so do the believers.",
+        "Quran 2:285",
+    ),
+    # 8
+    _quran(
+        "Surah Aal-e-Imran (3:8)",
+        "رَبَّنَا لَا تُزِغْ قُلُوبَنَا بَعْدَ إِذْ هَدَيْتَنَا "
+        "وَهَبْ لَنَا مِن لَّدُنكَ رَحْمَةً",
+        "Rabbana la tuzigh quloobana ba'da idh hadaytana "
+        "wa hab lana milladunka rahmah.",
+        "Our Lord, do not let our hearts deviate after You have guided us, "
+        "and grant us mercy from Yourself.",
+        "Quran 3:8",
+    ),
+    # 9
+    _quran(
+        "Surah Aal-e-Imran (3:173)",
+        "حَسْبُنَا اللَّهُ وَنِعْمَ الْوَكِيلُ",
+        "Hasbunallahu wa ni'mal wakeel.",
+        "Allah is sufficient for us, and He is the best Disposer of affairs.",
+        "Quran 3:173",
+    ),
+    # 10
+    _quran(
+        "Surah Taha (20:46)",
+        "قَالَ لَا تَخَافَا إِنَّنِي مَعَكُمَا أَسْمَعُ وَأَرَىٰ",
+        "Qala la takhafa innani ma'akuma asma'u wa ara.",
+        "He said: Do not fear. Indeed, I am with you both; I hear and I see.",
+        "Quran 20:46",
+    ),
+    # 11
+    _hadith(
+        "Before Sleeping",
+        "اللَّهُمَّ بِاسْمِكَ أَمُوتُ وَأَحْيَا",
+        "Allahumma bismika amootu wa ahya.",
+        "O Allah, in Your name I die and I live.",
+        "Sahih al-Bukhari 6325",
+    ),
+    # 12
+    _hadith(
+        "Seeking Protection from Punishment",
+        "اللَّهُمَّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ",
+        "Allahumma qini 'adhabaka yawma tab'athu 'ibadak.",
+        "O Allah, protect me from Your punishment on the Day "
+        "You resurrect Your servants.",
+        "Sunan Abi Dawud 5045",
+    ),
+    # 13
+    _hadith(
+        "Surrendering to Allah Before Sleep",
+        "اللَّهُمَّ أَسْلَمْتُ وَجْهِي إِلَيْكَ، "
+        "وَفَوَّضْتُ أَمْرِي إِلَيْكَ، "
+        "وَأَلْجَأْتُ ظَهْرِي إِلَيْكَ، "
+        "رَغْبَةً وَرَهْبَةً إِلَيْكَ، "
+        "لَا مَلْجَأَ وَلَا مَنْجَا مِنْكَ إِلَّا إِلَيْكَ، "
+        "آمَنْتُ بِكِتَابِكَ الَّذِي أَنْزَلْتَ، "
+        "وَبِنَبِيِّكَ الَّذِي أَرْسَلْتَ",
+        "Allahumma aslamtu wajhi ilayk, wa fawwadtu amri ilayk, "
+        "wa alja'tu zahri ilayk, raghbatan wa rahbatan ilayk. "
+        "La malja'a wa la manja minka illa ilayk. "
+        "Aamantu bikitabikal-ladhi anzalt, wa binabiyyikal-ladhi arsalt.",
+        "O Allah, I submit my face to You, entrust my affairs to You, "
+        "and rely upon You, hoping in You and fearing You. "
+        "There is no refuge or escape from You except with You. "
+        "I believe in Your Book which You revealed and Your Prophet "
+        "whom You sent.",
+        "Sahih al-Bukhari 6311",
+    ),
+    # 14
+    _hadith(
+        "Sayyid-ul-Istighfar — Seeking Forgiveness",
+        "اللَّهُمَّ أَنْتَ رَبِّي لَا إِلَٰهَ إِلَّا أَنْتَ، "
+        "خَلَقْتَنِي وَأَنَا عَبْدُكَ، "
+        "وَأَنَا عَلَىٰ عَهْدِكَ وَوَعْدِكَ مَا اسْتَطَعْتُ، "
+        "أَعُوذُ بِكَ مِنْ شَرِّ مَا صَنَعْتُ، "
+        "أَبُوءُ لَكَ بِنِعْمَتِكَ عَلَيَّ، "
+        "وَأَبُوءُ لَكَ بِذَنْبِي، "
+        "فَاغْفِرْ لِي فَإِنَّهُ لَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ",
+        "Allahumma anta Rabbi la ilaha illa anta, khalaqtani wa ana abduka, "
+        "wa ana ala ahdika wa wa'dika mastata'tu. "
+        "A'udhu bika min sharri ma sana'tu. "
+        "Abu'u laka bini'matika alayya, wa abu'u laka bidhanbi, "
+        "faghfir lee fa innahu la yaghfirudh-dhunooba illa anta.",
+        "O Allah, You are my Lord. There is no deity except You. "
+        "You created me and I am Your servant. I uphold Your covenant "
+        "and promise as much as I can. I seek refuge in You from the "
+        "evil of what I have done. I acknowledge Your blessings and "
+        "my sins, so forgive me, for none forgives sins except You.",
+        "Sahih al-Bukhari 6306",
+    ),
+    # 15
     (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:255)*\n"
+        "📖 *Night Quran Recitation — Last Two Verses of Surah Al-Baqarah*\n"
+        "آمَنَ الرَّسُولُ بِمَا أُنزِلَ إِلَيْهِ مِن رَّبِّهِ "
+        "وَالْمُؤْمِنُونَ\n"
+        "🤍 Recite the last two verses of Surah Al-Baqarah "
+        "before sleeping.\n"
+        "📚 Reference: Sahih al-Bukhari 5009"
+    ),
+    # 16
+    (
+        "📖 *Night Quran Recitation — Three Quls*\n"
+        "قُلْ هُوَ اللَّهُ أَحَدٌ\n"
+        "قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ\n"
+        "قُلْ أَعُوذُ بِرَبِّ النَّاسِ\n"
+        "🤍 Recite Surah Al-Ikhlas, Surah Al-Falaq and "
+        "Surah An-Nas before sleeping, following the Sunnah.\n"
+        "📚 Reference: Sahih al-Bukhari 5017"
+    ),
+    # 17
+    _hadith(
+        "Entrusting Yourself to Allah",
+        "بِاسْمِكَ رَبِّي وَضَعْتُ جَنْبِي، "
+        "وَبِكَ أَرْفَعُهُ، "
+        "إِنْ أَمْسَكْتَ نَفْسِي فَارْحَمْهَا، "
+        "وَإِنْ أَرْسَلْتَهَا فَاحْفَظْهَا بِمَا تَحْفَظُ بِهِ "
+        "عِبَادَكَ الصَّالِحِينَ",
+        "Bismika Rabbi wada'tu janbi, wa bika arfa'uhu. "
+        "In amsakta nafsi farhamha, wa in arsaltaha fahfazha "
+        "bima tahfazu bihi ibadakas-saliheen.",
+        "In Your name, my Lord, I lay down my side, and by You I raise it. "
+        "If You take my soul, have mercy on it; and if You return it, "
+        "protect it as You protect Your righteous servants.",
+        "Sahih al-Bukhari 6320",
+    ),
+    # 18
+    (
+        "📖 *Night Recitation — Ayat-ul-Kursi*\n"
         "اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ\n"
-        "_Allahu la ilaha illa huwal hayyul qayyoom._\n"
-        "🤍 Translation: Allah — there is no deity except Him, "
-        "the Ever-Living, the Sustainer of all."
+        "🤍 Recite Ayat-ul-Kursi before sleeping. "
+        "A narration mentions protection from Allah until morning "
+        "for the one who recites it.\n"
+        "📚 Reference: Sahih al-Bukhari 2311"
     ),
-    (
-        "🤲 *Masnoon Night Dua*\n"
-        "بِاسْمِكَ اللَّهُمَّ أَمُوتُ وَأَحْيَا\n"
-        "_Bismika Allahumma amootu wa ahya._\n"
-        "🤍 Translation: In Your name, O Allah, I die and I live.\n"
-        "📚 Reference: Sahih al-Bukhari 6324"
+    # 19
+    _hadith(
+        "Seeking Refuge from Evil",
+        "اللَّهُمَّ فَاطِرَ السَّمَاوَاتِ وَالْأَرْضِ، "
+        "عَالِمَ الْغَيْبِ وَالشَّهَادَةِ، "
+        "رَبَّ كُلِّ شَيْءٍ وَمَلِيكَهُ، "
+        "أَشْهَدُ أَنْ لَا إِلَٰهَ إِلَّا أَنْتَ، "
+        "أَعُوذُ بِكَ مِنْ شَرِّ نَفْسِي وَشَرِّ الشَّيْطَانِ وَشِرْكِهِ",
+        "Allahumma fatiras-samawati wal-ard, alimal-ghaybi wash-shahadah, "
+        "rabba kulli shay'in wa maleekah. "
+        "Ash-hadu an la ilaha illa ant. "
+        "A'udhu bika min sharri nafsi wa sharrish-shaytani wa shirkih.",
+        "O Allah, Creator of the heavens and earth, Knower of the unseen "
+        "and the seen, Lord and Owner of everything. I testify that "
+        "there is no deity except You. I seek refuge in You from the "
+        "evil of myself and the evil of Satan and his call to associate "
+        "partners with You.",
+        "Sunan Abi Dawud 5067",
+        "This supplication is reported for morning, evening and bedtime.",
     ),
-    (
-        "🤲 *Masnoon Dua — Before Sleeping*\n"
-        "اللَّهُمَّ قِنِي عَذَابَكَ يَوْمَ تَبْعَثُ عِبَادَكَ\n"
-        "_Allahumma qini 'adhabaka yawma tab'athu 'ibadak._\n"
-        "🤍 Translation: O Allah, protect me from Your punishment "
-        "on the Day You resurrect Your servants.\n"
-        "📚 Reference: Sunan Abi Dawud 5045"
-    ),
-    (
-        "🤲 *Masnoon Dua — Seeking Forgiveness*\n"
-        "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ\n"
-        "_Astaghfirullaha wa atoobu ilayh._\n"
-        "🤍 Translation: I seek forgiveness from Allah "
-        "and repent to Him.\n"
-        "📚 Reference: Sahih al-Bukhari 6307"
-    ),
-    (
-        "🤲 *Masnoon Dua — Protection*\n"
-        "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ "
-        "فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ\n"
-        "_Bismillahil-ladhi la yadurru ma'asmihi shay'un "
-        "fil-ardi wa la fis-sama'i wa huwas-sami'ul-'aleem._\n"
-        "🤍 Translation: In the name of Allah, with whose name "
-        "nothing can cause harm on earth or in heaven, "
-        "and He is the All-Hearing, All-Knowing.\n"
-        "📚 Reference: Sunan Abi Dawud 5088"
+    # 20
+    _hadith(
+        "Seeking Forgiveness",
+        "وَاللَّهِ إِنِّي لَأَسْتَغْفِرُ اللَّهَ "
+        "وَأَتُوبُ إِلَيْهِ فِي الْيَوْمِ "
+        "أَكْثَرَ مِنْ سَبْعِينَ مَرَّةً",
+        "Wallahi inni la-astaghfirullaha wa atoobu ilayhi "
+        "fil-yawmi akthara min sab'eena marrah.",
+        "By Allah, I seek forgiveness from Allah and repent to Him "
+        "more than seventy times a day.",
+        "Sahih al-Bukhari 6307",
     ),
 ]
 
+
 # ==============================================================
-#         Morning reminder
+# MORNING REMINDERS — 20
+# 10 Quranic Ayat + 10 Sunnah Reminders
 # ==============================================================
+
 MORNING_REMINDERS = [
-    (
-        "📖 *Quranic Ayat — Surah Al-Fatiha (1:2)*\n"
-        "الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ\n"
-        "_Alhamdu lillahi Rabbil 'alameen._\n"
-        "🤍 Translation: All praise is for Allah, Lord of all worlds."
+    # 1
+    _quran(
+        "Surah Al-Fatiha (1:2)",
+        "الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ",
+        "Alhamdu lillahi Rabbil 'alameen.",
+        "All praise is for Allah, Lord of all worlds.",
+        "Quran 1:2",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Ibrahim (14:7)*\n"
-        "لَئِن شَكَرْتُمْ لَأَزِيدَنَّكُمْ\n"
-        "_La'in shakartum la-azeedannakum._\n"
-        "🤍 Translation: If you are grateful, I will surely increase you."
+    # 2
+    _quran(
+        "Surah Ibrahim (14:7)",
+        "لَئِن شَكَرْتُمْ لَأَزِيدَنَّكُمْ",
+        "La'in shakartum la-azeedannakum.",
+        "If you are grateful, I will surely increase you.",
+        "Quran 14:7",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Taha (20:114)*\n"
-        "وَقُل رَّبِّ زِدْنِي عِلْمًا\n"
-        "_Wa qur Rabbi zidni ilma._\n"
-        "🤍 Translation: My Lord, increase me in knowledge."
+    # 3
+    _quran(
+        "Surah Taha (20:114)",
+        "وَقُل رَّبِّ زِدْنِي عِلْمًا",
+        "Wa qur Rabbi zidni ilma.",
+        "My Lord, increase me in knowledge.",
+        "Quran 20:114",
     ),
-    (
-        "📖 *Quranic Ayat — Surah Al-Baqarah (2:201)*\n"
+    # 4
+    _quran(
+        "Surah Al-Baqarah (2:201)",
         "رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً "
-        "وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ\n"
-        "_Rabbana atina fid-dunya hasanatan wa fil-akhirati "
-        "hasanatan wa qina adhaban-nar._\n"
-        "🤍 Translation: Our Lord, grant us good in this world "
-        "and good in the Hereafter, and protect us from the Fire."
+        "وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ",
+        "Rabbana atina fid-dunya hasanatan wa fil-akhirati "
+        "hasanatan wa qina adhaban-nar.",
+        "Our Lord, grant us good in this world and good in the Hereafter, "
+        "and protect us from the punishment of the Fire.",
+        "Quran 2:201",
     ),
-    (
-        "🤲 *Morning Dua — Seeking Beneficial Knowledge*\n"
+    # 5
+    _quran(
+        "Surah Aal-e-Imran (3:8)",
+        "رَبَّنَا لَا تُزِغْ قُلُوبَنَا بَعْدَ إِذْ هَدَيْتَنَا "
+        "وَهَبْ لَنَا مِن لَّدُنكَ رَحْمَةً",
+        "Rabbana la tuzigh quloobana ba'da idh hadaytana "
+        "wa hab lana milladunka rahmah.",
+        "Our Lord, do not let our hearts deviate after You have guided us, "
+        "and grant us mercy from Yourself.",
+        "Quran 3:8",
+    ),
+    # 6
+    _quran(
+        "Surah Aal-e-Imran (3:173)",
+        "حَسْبُنَا اللَّهُ وَنِعْمَ الْوَكِيلُ",
+        "Hasbunallahu wa ni'mal wakeel.",
+        "Allah is sufficient for us, and He is the best Disposer of affairs.",
+        "Quran 3:173",
+    ),
+    # 7
+    _quran(
+        "Surah At-Tawbah (9:129)",
+        "حَسْبِيَ اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ عَلَيْهِ تَوَكَّلْتُ",
+        "Hasbiyallahu la ilaha illa Huwa, alayhi tawakkaltu.",
+        "Allah is sufficient for me. There is no deity except Him. "
+        "Upon Him I have relied.",
+        "Quran 9:129",
+    ),
+    # 8
+    _quran(
+        "Surah Ghafir (40:44)",
+        "وَأُفَوِّضُ أَمْرِي إِلَى اللَّهِ",
+        "Wa ufawwidu amri ilallah.",
+        "I entrust my affair to Allah.",
+        "Quran 40:44",
+    ),
+    # 9
+    _quran(
+        "Surah At-Talaq (65:2–3)",
+        "وَمَن يَتَّقِ اللَّهَ يَجْعَل لَّهُ مَخْرَجًا ۝ "
+        "وَيَرْزُقْهُ مِنْ حَيْثُ لَا يَحْتَسِبُ",
+        "Wa man yattaqillaha yaj'al lahu makhraja. "
+        "Wa yarzuqhu min haythu la yahtasib.",
+        "Whoever is mindful of Allah, He will make a way out for them "
+        "and provide for them from sources they could never imagine.",
+        "Quran 65:2–3",
+    ),
+    # 10
+    _quran(
+        "Surah Al-Ankabut (29:69)",
+        "وَالَّذِينَ جَاهَدُوا فِينَا لَنَهْدِيَنَّهُمْ سُبُلَنَا",
+        "Walladhina jahadoo fina lanahdiyannahum subulana.",
+        "Those who strive for Us, We will surely guide them to Our ways.",
+        "Quran 29:69",
+    ),
+    # 11
+    _hadith(
+        "Seeking Beneficial Knowledge",
         "اللَّهُمَّ إِنِّي أَسْأَلُكَ عِلْمًا نَافِعًا "
-        "وَرِزْقًا طَيِّبًا وَعَمَلًا مُتَقَبَّلًا\n"
-        "_Allahumma inni as'aluka ilman nafi'an, "
-        "wa rizqan tayyiban, wa amalan mutaqabbalan._\n"
-        "🤍 Translation: O Allah, I ask You for beneficial knowledge, "
-        "good provision and accepted deeds.\n"
-        "📚 Reference: Sunan Ibn Majah 925"
+        "وَرِزْقًا طَيِّبًا وَعَمَلًا مُتَقَبَّلًا",
+        "Allahumma inni as'aluka ilman nafi'an, "
+        "wa rizqan tayyiban, wa amalan mutaqabbalan.",
+        "O Allah, I ask You for beneficial knowledge, good provision "
+        "and accepted deeds.",
+        "Sunan Ibn Majah 925",
+        "Reported after the Fajr prayer.",
     ),
-    (
-        "🤲 *Morning Dua — Protection*\n"
+    # 12
+    _hadith(
+        "Morning Remembrance",
         "اللَّهُمَّ بِكَ أَصْبَحْنَا وَبِكَ أَمْسَيْنَا "
-        "وَبِكَ نَحْيَا وَبِكَ نَمُوتُ وَإِلَيْكَ النُّشُورُ\n"
-        "_Allahumma bika asbahna wa bika amsayna, "
-        "wa bika nahya wa bika namootu wa ilaykan-nushoor._\n"
-        "🤍 Translation: O Allah, by You we enter the morning "
-        "and by You we enter the evening; by You we live and die, "
-        "and to You is the resurrection.\n"
-        "📚 Reference: Sunan Abi Dawud 5068"
+        "وَبِكَ نَحْيَا وَبِكَ نَمُوتُ وَإِلَيْكَ النُّشُورُ",
+        "Allahumma bika asbahna wa bika amsayna, "
+        "wa bika nahya wa bika namootu wa ilaykan-nushoor.",
+        "O Allah, by You we enter the morning and by You we enter "
+        "the evening; by You we live and die, and to You is the resurrection.",
+        "Sunan Abi Dawud 5068",
+        "This is the morning wording.",
+    ),
+    # 13
+    _hadith(
+        "Morning Protection",
+        "بِسْمِ اللَّهِ الَّذِي لَا يَضُرُّ مَعَ اسْمِهِ شَيْءٌ "
+        "فِي الْأَرْضِ وَلَا فِي السَّمَاءِ وَهُوَ السَّمِيعُ الْعَلِيمُ",
+        "Bismillahil-ladhi la yadurru ma'asmihi shay'un "
+        "fil-ardi wa la fis-sama'i wa huwas-samee'ul-'aleem.",
+        "In the name of Allah, with whose name nothing on earth "
+        "or in heaven can cause harm. He is the All-Hearing, "
+        "the All-Knowing.",
+        "Sunan Abi Dawud 5088",
+        "Recite three times in the morning.",
+    ),
+    # 14
+    _hadith(
+        "Glorifying Allah",
+        "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ",
+        "SubhanAllahi wa bihamdihi.",
+        "Glory be to Allah and praise be to Him.",
+        "Jami at-Tirmidhi 3469",
+        "Recite 100 times in the morning and evening.",
+    ),
+    # 15
+    (
+        "📖 *Morning Quran Recitation — Three Quls*\n"
+        "قُلْ هُوَ اللَّهُ أَحَدٌ\n"
+        "قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ\n"
+        "قُلْ أَعُوذُ بِرَبِّ النَّاسِ\n"
+        "🤍 Recite Surah Al-Ikhlas, Surah Al-Falaq and "
+        "Surah An-Nas three times in the morning.\n"
+        "📚 Reference: Jami at-Tirmidhi 3575"
+    ),
+    # 16
+    _hadith(
+        "Sayyid-ul-Istighfar — Seeking Forgiveness",
+        "اللَّهُمَّ أَنْتَ رَبِّي لَا إِلَٰهَ إِلَّا أَنْتَ، "
+        "خَلَقْتَنِي وَأَنَا عَبْدُكَ، "
+        "وَأَنَا عَلَىٰ عَهْدِكَ وَوَعْدِكَ مَا اسْتَطَعْتُ، "
+        "أَعُوذُ بِكَ مِنْ شَرِّ مَا صَنَعْتُ، "
+        "أَبُوءُ لَكَ بِنِعْمَتِكَ عَلَيَّ، "
+        "وَأَبُوءُ لَكَ بِذَنْبِي، "
+        "فَاغْفِرْ لِي فَإِنَّهُ لَا يَغْفِرُ الذُّنُوبَ إِلَّا أَنْتَ",
+        "Allahumma anta Rabbi la ilaha illa anta, khalaqtani wa ana abduka, "
+        "wa ana ala ahdika wa wa'dika mastata'tu. "
+        "A'udhu bika min sharri ma sana'tu. "
+        "Abu'u laka bini'matika alayya, wa abu'u laka bidhanbi, "
+        "faghfir lee fa innahu la yaghfirudh-dhunooba illa anta.",
+        "O Allah, You are my Lord. There is no deity except You. "
+        "You created me and I am Your servant. I uphold Your covenant "
+        "and promise as much as I can. I seek refuge in You from the "
+        "evil of what I have done. I acknowledge Your blessings and "
+        "my sins, so forgive me, for none forgives sins except You.",
+        "Sahih al-Bukhari 6306",
+        "Recite during the day with firm faith.",
+    ),
+    # 17
+    _hadith(
+        "Seeking Forgiveness",
+        "وَاللَّهِ إِنِّي لَأَسْتَغْفِرُ اللَّهَ "
+        "وَأَتُوبُ إِلَيْهِ فِي الْيَوْمِ "
+        "أَكْثَرَ مِنْ سَبْعِينَ مَرَّةً",
+        "Wallahi inni la-astaghfirullaha wa atoobu ilayhi "
+        "fil-yawmi akthara min sab'eena marrah.",
+        "By Allah, I seek forgiveness from Allah and repent to Him "
+        "more than seventy times a day.",
+        "Sahih al-Bukhari 6307",
+    ),
+    # 18
+    _hadith(
+        "Seeking Refuge from Evil",
+        "اللَّهُمَّ فَاطِرَ السَّمَاوَاتِ وَالْأَرْضِ، "
+        "عَالِمَ الْغَيْبِ وَالشَّهَادَةِ، "
+        "رَبَّ كُلِّ شَيْءٍ وَمَلِيكَهُ، "
+        "أَشْهَدُ أَنْ لَا إِلَٰهَ إِلَّا أَنْتَ، "
+        "أَعُوذُ بِكَ مِنْ شَرِّ نَفْسِي وَشَرِّ الشَّيْطَانِ وَشِرْكِهِ",
+        "Allahumma fatiras-samawati wal-ard, alimal-ghaybi wash-shahadah, "
+        "rabba kulli shay'in wa maleekah. "
+        "Ash-hadu an la ilaha illa ant. "
+        "A'udhu bika min sharri nafsi wa sharrish-shaytani wa shirkih.",
+        "O Allah, Creator of the heavens and earth, Knower of the unseen "
+        "and the seen, Lord and Owner of everything. I testify that "
+        "there is no deity except You. I seek refuge in You from the "
+        "evil of myself and the evil of Satan and his call to associate "
+        "partners with You.",
+        "Sunan Abi Dawud 5067",
+        "Recite in the morning and evening.",
+    ),
+    # 19
+    (
+        "🤲 *Morning Remembrance — Gratitude to Allah*\n"
+        "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ "
+        "رَبِّ الْعَالَمِينَ\n"
+        "_Asbahna wa asbahal-mulku lillahi Rabbil-'alameen._\n"
+        "🤍 Translation: We have entered the morning, and the dominion "
+        "belongs to Allah, Lord of all worlds.\n"
+        "📚 Reference: Hisn al-Muslim 89"
+    ),
+    # 20
+    (
+        "🤲 *Morning Dua — Declaration of Faith*\n"
+        "اللَّهُمَّ إِنِّي أَصْبَحْتُ أُشْهِدُكَ، "
+        "وَأُشْهِدُ حَمَلَةَ عَرْشِكَ، وَمَلَائِكَتَكَ، "
+        "وَجَمِيعَ خَلْقِكَ، أَنَّكَ أَنْتَ اللَّهُ "
+        "لَا إِلَٰهَ إِلَّا أَنْتَ وَحْدَكَ لَا شَرِيكَ لَكَ، "
+        "وَأَنَّ مُحَمَّدًا عَبْدُكَ وَرَسُولُكَ\n"
+        "_Allahumma inni asbahtu ush-hiduka, wa ush-hidu hamalata "
+        "'arshika, wa mala'ikataka wa jamee'a khalqik, "
+        "annaka antallahu la ilaha illa anta wahdaka la shareeka lak, "
+        "wa anna Muhammadan abduka wa rasooluk._\n"
+        "🤍 Translation: O Allah, this morning I call upon You, "
+        "the bearers of Your Throne, Your angels and all Your creation "
+        "to bear witness that You are Allah. There is no deity except "
+        "You alone, without partner, and Muhammad is Your servant "
+        "and Messenger.\n"
+        "📌 Recite four times in the morning.\n"
+        "📚 Reference: Hisn al-Muslim 80"
     ),
 ]
+
+REMINDERS = {"night": NIGHT_REMINDERS, "morning": MORNING_REMINDERS}
+
+# A wrong count or an empty entry is caught the moment AK starts, not at 23:00.
+assert len(NIGHT_REMINDERS) == 20, f"Night reminders: {len(NIGHT_REMINDERS)}"
+assert len(MORNING_REMINDERS) == 20, f"Morning reminders: {len(MORNING_REMINDERS)}"
+assert all(isinstance(r, str) and r.strip() for r in NIGHT_REMINDERS + MORNING_REMINDERS)
 
 
 def _sign(text: str) -> str:
@@ -153,12 +527,6 @@ def _sign(text: str) -> str:
     if text.endswith(SIGNATURE):
         return text
     return f"{text}\n\n{SIGNATURE}"
-
-
-def _daily_pick(items: list[str]) -> str:
-    """Pick today's reminder (Pakistan date). Changes every day, but never between two
-    calls on the same day, so the same notice is always built the same way."""
-    return items[datetime.now(_PAKISTAN).toordinal() % len(items)]
 
 
 ONLY_ADMINS = "🔒 *Admins only.* Only group admins can use this command."
@@ -216,6 +584,7 @@ def help_text(name: str) -> str:
         "• *!showallwarn* — list every member who has warnings in this group\n"
         "• *!resetwarn @member* — clear a member's warnings\n"
         "• *!grouptimer on / off / status / close 23:00 / open 07:00* — close and open the group daily\n"
+        "• *!dailyreminder on / off / status* — daily Ayat and Dua at 07:00 and 23:00\n"
         "• *!tagall <text>* — send an IMPORTANT announcement that notifies everyone\n\n"
         "   👑 *Master Owner only*\n"
         f"• *!{low} on / off* — switch me on or off in this group\n"
@@ -950,15 +1319,12 @@ def timer_status(
 #          Night and morning notices
 # ===========================================================
 def timer_closed_notice() -> str:
-    reminder = _daily_pick(NIGHT_REMINDERS)
-
     return _sign(
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       🌙 *GOOD NIGHT, EVERYONE!*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         "🔒 *Group is now closed.*\n"
         "👮 Only admins can send messages until it reopens in the morning.\n\n"
-        f"{reminder}\n\n"
         "🤍 May Allah bless you with peaceful sleep, "
         "protect you throughout the night and grant you "
         "a beautiful morning. Ameen!\n\n"
@@ -967,19 +1333,98 @@ def timer_closed_notice() -> str:
 
 
 def timer_opened_notice() -> str:
-    reminder = _daily_pick(MORNING_REMINDERS)
-
     return _sign(
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       🌅 *GOOD MORNING, EVERYONE!*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         "🔓 *Group is now OPEN!*\n"
         "💬 Everyone can send messages again.\n\n"
-        f"{reminder}\n\n"
         "🤍 May Allah bless your day with happiness, "
         "success, good health and beneficial knowledge.\n"
         "May He make every difficulty easy for you. Ameen!\n\n"
         "☀️ *Have a blessed and productive day!*"
+    )
+
+
+# ===========================================================
+#          Daily reminders (!dailyreminder)
+# ===========================================================
+def daily_reminder(kind: str, index: int) -> str:
+    """The message sent at 23:00 (kind 'night') or 07:00 (kind 'morning')."""
+    reminder = REMINDERS[kind][index]
+    if kind == "night":
+        return _sign(
+            "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+            "       🌙 *NIGHT REMINDER*\n"
+            "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+            f"{reminder}\n\n"
+            "🤍 May Allah grant you peaceful sleep and protect you "
+            "through the night. Ameen!"
+        )
+    return _sign(
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       🌅 *MORNING REMINDER*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"{reminder}\n\n"
+        "🤍 May Allah bless your day with success and "
+        "beneficial knowledge. Ameen!"
+    )
+
+
+def reminder_usage() -> str:
+    return (
+        "⚠️ *Daily reminder:* use *!dailyreminder on*, "
+        "*!dailyreminder off* or *!dailyreminder status*."
+    )
+
+
+def reminder_on(night: str, morning: str) -> str:
+    return _sign(
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       🤲 *DAILY REMINDER IS ON*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"🌅 *Morning:* {morning}\n"
+        f"🌙 *Night:* {night}\n"
+        "🇵🇰 *Timezone:* Asia/Karachi (PKT)\n\n"
+        "📖 Every day this group will receive one Quranic Ayat or "
+        "Masnoon Dua, shuffled so it does not repeat until all of them "
+        "have been shared.\n"
+        "✅ The first reminder arrives at the next scheduled time."
+    )
+
+
+def reminder_off() -> str:
+    return _sign(
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       🤲 *DAILY REMINDER IS OFF*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        "⏸️ No more morning or night reminders will be sent.\n"
+        "💡 Use *!dailyreminder on* to switch it on again."
+    )
+
+
+def reminder_already(on: bool) -> str:
+    if on:
+        return _sign(
+            "ℹ️ *Daily reminder is already ON.*\n"
+            "📊 Use *!dailyreminder status* to see the schedule."
+        )
+    return _sign(
+        "ℹ️ *Daily reminder is already OFF.*\n"
+        "💡 Use *!dailyreminder on* to switch it on."
+    )
+
+
+def reminder_status(enabled: bool, night: str, morning: str, now_text: str) -> str:
+    return _sign(
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       🤲 *DAILY REMINDER STATUS*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"⚙️ *Status:* {'🟢 ON' if enabled else '🔴 OFF'}\n"
+        f"🌅 *Morning reminder:* {morning}\n"
+        f"🌙 *Night reminder:* {night}\n"
+        f"🕒 *Current Time:* {now_text}\n"
+        "🇵🇰 *Timezone:* Asia/Karachi (PKT)"
     )
 
 

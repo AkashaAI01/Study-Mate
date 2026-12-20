@@ -428,7 +428,7 @@ def start_app(monkeypatch, enabled: bool, boom: bool = False) -> dict:
         def shutdown(self, wait=False):
             seen["stopped"] += 1
 
-    def fake_start(service):
+    def fake_start(service, reminders=None):
         seen["started"] += 1
         if boom:
             raise RuntimeError("cannot start")
@@ -436,6 +436,7 @@ def start_app(monkeypatch, enabled: bool, boom: bool = False) -> dict:
 
     monkeypatch.setattr(main, "init_db", lambda: None)  # never touch the real database
     monkeypatch.setattr(main, "build_group_timer_service", lambda: object())
+    monkeypatch.setattr(main, "build_reminder_service", lambda: object())
     monkeypatch.setattr(main, "start_scheduler", fake_start)
     monkeypatch.setattr(app_settings, "scheduler_enabled", enabled)
     with TestClient(main.app) as client:

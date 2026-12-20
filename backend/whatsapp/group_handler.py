@@ -31,7 +31,12 @@ from backend.materials.categories import (
     parse_material_request,
 )
 from backend.materials.drive import DriveError, file_extension
-from backend.services import group_service, group_timer, material_service
+from backend.services import (
+    group_service,
+    group_timer,
+    material_service,
+    reminder_service,
+)
 from backend.services.ai_assistant import AIAssistant, is_addressed_to_ak
 from backend.services.drive_knowledge import DriveKnowledge, IndexReport
 from backend.services.drive_library import DriveLibrary, collect_files
@@ -141,7 +146,7 @@ def parse_command(text: str, agent_name: str) -> Command | None:
         name, words = words[1].lower(), words[1:]
     # Compact forms: !stickeron, !stickeroff, !groupstatuson, !akon, !botoff, !askon
     match = re.fullmatch(
-        r"(sticker|groupstatus|ak|bot|ask|chat)(on|off|start|stop)", name
+        r"(sticker|groupstatus|ak|bot|ask|chat|dailyreminder)(on|off|start|stop)", name
     )
     if match:
         return Command(_canonical(match.group(1), agent_name), (match.group(2),))
@@ -382,6 +387,7 @@ class GroupHandler:
                     "ask": self._ask,
                     "chat": self._chat_switch,
                     "grouptimer": self._grouptimer,
+                    "dailyreminder": self._dailyreminder,
                     "tagall": self._tagall,
                     "notes": self._notes_menu,
                     "handouts": self._material_command,
@@ -912,6 +918,46 @@ class GroupHandler:
             self._ack(event, replies.timer_time_set(action, value, enabled))
         else:
             self._refuse_ack(event, replies.timer_usage())
+
+    # -- daily Ayat / Dua reminders -----------------------------------------------------
+    def _dailyreminder(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> None:
+        """!dailyreminder on | off | status (owner and admins)."""
+        if not self._may_manage(event):
+            self._refuse(event, replies.ONLY_ADMINS)
+            return
+        args = command.args
+        action = args[0] if len(args) == 1 else ""
+        action = "on" if action in ON_WORDS else "off" if action in OFF_WORDS else action
+        if action not in {"on", "off", "status"}:
+            self._refuse_ack(event, replies.reminder_usage())
+            return
+        setting = group_service.get_setting(session, event.chat_id)
+        enabled = bool(setting.reminder_enabled)
+        night, morning = reminder_service.NIGHT_TIME, reminder_service.MORNING_TIME
+        now = self._now()
+
+        if action == "status":
+            self._ack(
+                event,
+                replies.reminder_status(enabled, night, morning, now.strftime("%H:%M")),
+            )
+        elif (action == "on") == enabled:
+            self._ack(event, replies.reminder_already(enabled))
+        elif action == "on":
+            setting.reminder_enabled = True
+            reminder_service.skip_passed_slots(setting, now)  # never a surprise message
+            group_service.log_audit(
+                session, event.chat_id, self._actor(event), "dailyreminder_on"
+            )
+            self._ack(event, replies.reminder_on(night, morning))
+        else:
+            setting.reminder_enabled = False
+            group_service.log_audit(
+                session, event.chat_id, self._actor(event), "dailyreminder_off"
+            )
+            self._ack(event, replies.reminder_off())
 
     # -- announcements to everyone ---------------------------------------------------
     def _tagall(

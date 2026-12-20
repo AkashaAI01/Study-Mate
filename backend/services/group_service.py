@@ -20,6 +20,11 @@ def get_setting(session: Session, group_id: str) -> GroupSetting:
             timer_open="07:00",
             timer_phase="",
             timer_failures=0,
+            reminder_enabled=False,
+            reminder_night_sent="",
+            reminder_morning_sent="",
+            reminder_night_deck="",
+            reminder_morning_deck="",
         )
         session.add(setting)
     return setting
