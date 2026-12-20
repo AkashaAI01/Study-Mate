@@ -10,7 +10,7 @@ warnings are left unsigned on purpose so busy groups are not flooded with footer
 
 from datetime import datetime, timedelta, timezone
 
-SIGNATURE = "> *Powered by Akasha ⚡*"
+SIGNATURE = "— Akasha"
 
 # Pakistan is UTC+5 all year (no daylight saving), so a fixed offset needs no tz database.
 _PAKISTAN = timezone(timedelta(hours=5))
@@ -197,6 +197,8 @@ def help_text(name: str) -> str:
         "• *!help* — show this menu\n"
         "• *!status* — see this group's settings\n"
         "• *!notes <book code>* — pick Handouts, Midterm or Final Term files (e.g. !notes CS101)\n"
+        "• *CS101 midterm* / *midterm CS101* / *CS101 handouts* / *finalterm files CS101* — no ! needed; "
+        "name several books in one message, e.g. *CS101 MTH101 midterm files*\n"
         "• *!handouts <book code>* — handouts\n"
         "• *!midterm files <book code>* — midterm files\n"
         "• *!more* / *!stop* — after files are sent: get the next 5 files, or stop\n"
@@ -588,6 +590,36 @@ def _files(count: int) -> str:
     return f"{count} file{'s' if count != 1 else ''}"
 
 
+def too_many_books(limit: int) -> str:
+    return (
+        f"⚠️ *Please ask for up to {limit} books at a time.*\n"
+        "Send the rest in a second message."
+    )
+
+
+OVERVIEW_MAX_CHARS = 3500  # WhatsApp allows more, but long lists are hard to read
+
+
+def materials_overview(label: str, rows: list[tuple[str, list[str]]]) -> str:
+    """The files found for each requested book, separated by book code in the order asked.
+    `rows` is [(book code, file names)]; a book without files says so."""
+    per_book = 12
+    while True:
+        blocks = []
+        for number, (code, names) in enumerate(rows, start=1):
+            if not names:
+                blocks.append(f"*{number}. {code}*\n• Not available.")
+                continue
+            lines = [f"• {name}" for name in names[:per_book]]
+            if len(names) > per_book:
+                lines.append(f"• …and {len(names) - per_book} more")
+            blocks.append(f"*{number}. {code}* · {_files(len(names))}\n" + "\n".join(lines))
+        text = f"📚 *{label.upper()}* · {len(rows)} books\n\n" + "\n\n".join(blocks)
+        if len(text) <= OVERVIEW_MAX_CHARS or per_book <= 1:
+            return text
+        per_book //= 2
+
+
 def materials_sending(count: int, available: int, book_code: str) -> str:
     """Said just before a batch of files: how many go out now, out of how many are left."""
     return (
@@ -618,16 +650,25 @@ def materials_stopped(sent: int, left: int) -> str:
     )
 
 
-def materials_done(who: str | None, book_code: str, label: str, count: int) -> str:
-    """The closing message once every file has been shared, tagging who asked for them."""
+def materials_done(
+    who: str | None,
+    book_code: str,
+    label: str,
+    count: int,
+    missing: tuple[str, ...] | list[str] = (),
+) -> str:
+    """The closing message once every file has been shared, tagging who asked for them.
+    `missing` are requested book codes that had no files."""
     tag = f"@{who}" if who else "Student"
+    absent = f"⚠️ *Not available:* {', '.join(missing)}\n" if missing else ""
     return _sign(
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       ✅ *FILES SHARED*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         f"👤 *Requested by:* {tag}\n"
         f"📚 *Course:* {book_code} · {label}\n"
-        f"📁 *Files shared:* {count}\n\n"
+        f"📁 *Files shared:* {count}\n"
+        f"{absent}\n"
         "Your requested files have been shared successfully. "
         "Good luck with your studies! 🎓"
     )
@@ -658,14 +699,16 @@ def materials_more(hidden: int) -> str:
     )
 
 
-def library_sending(title: str) -> str:
+def library_sending(title: str, book_code: str | None = None) -> str:
     """Caption for a file from Google Drive.
 
     ``title`` is accepted so existing callers keep working, but it is deliberately NOT
     shown: the caption must never reveal the original file name.
     """
+    book = f"📘 *Book:* {book_code}\n" if book_code else ""  # only when several were asked for
     return _sign(
         "📚 *Fetched from AK's Library*\n\n"
+        f"{book}"
     )
 
 

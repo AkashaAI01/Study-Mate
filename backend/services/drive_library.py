@@ -16,6 +16,30 @@ from backend.materials.categories import file_matches_book_code
 from backend.materials.drive import DriveClient, DriveError, DriveFile, file_extension
 
 
+def collect_files(
+    results: list[tuple[str, list[DriveFile]]],
+) -> tuple[list[DriveFile], list[str], list[str]]:
+    """Join the files found for several book codes into one list to send.
+
+    `results` is [(book code, its files)] in the order the codes were asked for.
+    Returns (the files in that order, the book code each one is listed under, the codes
+    that have no files at all). A file that belongs to two requested books is sent once,
+    under the first."""
+    files: list[DriveFile] = []
+    owners: list[str] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    for code, found in results:
+        if not found:
+            missing.append(code)
+        for file in found:
+            if file.id not in seen:
+                seen.add(file.id)
+                files.append(file)
+                owners.append(code)
+    return files, owners, missing
+
+
 def _belongs_to(file: DriveFile, book_code: str) -> bool:
     """The code starts the file's name, or the name of a folder the file is in."""
     return file_matches_book_code(file.name, book_code) or any(

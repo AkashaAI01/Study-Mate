@@ -123,6 +123,25 @@ Drive is found within a minute. One person can make 3 file requests per minute. 
 copied to `storage/uploads` before sending (the only folder the WhatsApp adapter may send
 from) and reused until the Drive file changes.
 
+**Ways to ask for files** (members and admins alike, in any group where AK is ON; no `!` needed):
+
+| You write | Category |
+|---|---|
+| `CS101 midterm`, `CS101 midterm files`, `midterm CS101`, `midterm files CS101` | Midterm Files |
+| `CS101 finalterm`, `CS101 finalterm files`, `finalterm CS101`, `finalterm files CS101` | Final Term Files |
+| `CS101 handouts`, `handouts CS101` | Handouts |
+
+`!midterm CS101`, `!finalterm files CS101`, `!handouts CS101` and `!assignments CS101` still work.
+Any course code works (letters then digits: `CS101`, `MTH202`, `ACC311`), in any letter case, and
+common spellings such as `mid-term`, `final term` or `handout` are understood. Only these short
+forms start a search, so an ordinary chat message never does.
+
+**Several books in one message**: `CS101 MTH101 ENG101 MCM101 midterm files` (up to 8 books; the
+same works for finalterm, handouts and the `!` commands). AK first lists the files found for each
+book, in the order you wrote them, and says *Not available.* for a book with no files. It then
+sends the files of the books that have some, in the same order, in the usual batches of five, and
+the closing message lists the books that were unavailable.
+
 **Any file format works, not only PDF**: Word (`.doc`, `.docx`), Excel, PowerPoint, text, code
 (`.cpp`, `.py`, ...), zip files and so on are found by the same book-code rule and sent with their
 own name and extension. A Google Doc, Sheet or Slide in the folder is sent as `.docx`, `.xlsx` or
@@ -134,7 +153,7 @@ answering `!ask` questions, and those still stop at `MAX_PDF_MB` (20).
 for MTH202 · Please wait...`, sends five files, then shows `✅ MTH202 · 5 files · 6 left` with two
 buttons, **More 5 Files** and **Stop**. Tapping a button works exactly like typing `!more` or
 `!stop` (plain `more` / `stop` also work, but only for the person whose list is waiting). Only
-the person who asked can use the buttons, they stop working after 15 minutes, and a new
+the person who asked can use the buttons, they stop working after 3 minutes, and a new
 request replaces the old list. When the last file has been sent (2 files, 5 files or 12), AK
 closes with a **FILES SHARED** message that tags the person and shows the course, the
 category and how many files were shared. A list of 5 or fewer never shows the buttons.

@@ -13,14 +13,7 @@ from backend.services.drive_library import DriveLibrary
 from backend.whatsapp.adapter import AdapterError, Button
 from backend.whatsapp.group_handler import safe_filename
 from tests.fake_drive import FakeDrive
-from tests.helpers import (
-    GROUP,
-    STUDENT2_LID,
-    STUDENT2_PN,
-    STUDENT_LID,
-    Stack,
-    group_info,
-)
+from tests.helpers import GROUP, STUDENT2_LID, STUDENT2_PN, STUDENT_LID, Stack, group_info
 
 GROUP_B = "120363000000000002@g.us"
 
@@ -341,7 +334,7 @@ def test_only_the_person_who_asked_can_use_the_buttons(tmp_path):
     assert len(stack.adapter.documents) == 7
 
 
-def test_the_buttons_stop_working_after_fifteen_minutes(tmp_path):
+def test_the_buttons_stop_working_after_three_minutes(tmp_path):
     stack = seven_files(tmp_path)
     stack.send("!handouts CS301")
     stack.router._groups._clock = lambda: 10**9
@@ -583,3 +576,185 @@ def test_nested_files_are_sent_five_at_a_time_like_any_others(tmp_path):
     assert stack.replies[0] == replies.materials_sending(5, 8, "ACC311")
     stack.send("!more")
     assert len(stack.adapter.documents) == 8
+
+
+# ---- plain-words requests, several books at once, 3-minute sessions -------------------------
+def files_for_books(tmp_path, category="midterm_files", books=None) -> Stack:
+    """A Drive with the given {book code: [file names]} in one category."""
+    books = books if books is not None else {
+        "CS101": ["CS101 Chapter 1.pdf", "CS101 Notes.pdf"],
+        "MTH101": ["MTH101 Book.pdf"],
+    }
+    drive = FakeDrive(tmp_path)
+    number = 0
+    for code, names in books.items():
+        for name in names:
+            number += 1
+            drive.add_pdf(category, f"book{number:08d}", name, [f"{code}-{number}"])
+    return make_stack(tmp_path, drive=drive)
+
+
+@pytest.mark.parametrize(
+    ("text", "label"),
+    [
+        ("CS301 midterm", "Midterm Files"),
+        ("CS301 midterm files", "Midterm Files"),
+        ("midterm CS301", "Midterm Files"),
+        ("midterm files CS301", "Midterm Files"),
+        ("CS301 finalterm", "Final Term Files"),
+        ("CS301 finalterm files", "Final Term Files"),
+        ("finalterm CS301", "Final Term Files"),
+        ("finalterm files CS301", "Final Term Files"),
+        ("CS301 handouts", "Handouts"),
+        ("handouts CS301", "Handouts"),
+        ("cs301 MID TERM FILES", "Midterm Files"),
+    ],
+)
+def test_the_short_plain_forms_work_without_an_exclamation_mark(tmp_path, text, label):
+    stack = with_files(tmp_path)
+    event = stack.event(text)
+    stack.router.handle_event(event)
+    assert len(stack.adapter.documents) == 1
+    assert stack.replies[-1] == replies.materials_done("111222333444555", "CS301", label, 1)
+    assert stack.adapter.reactions == [(GROUP, event.provider_message_id, "✅")]
+
+
+def test_admins_and_members_can_both_use_the_plain_forms(tmp_path):
+    stack = with_files(tmp_path)
+    stack.as_admin("CS301 handouts")
+    stack.send("midterm CS301")
+    assert len(stack.adapter.documents) == 2
+
+
+def test_ordinary_chat_never_starts_a_file_search(tmp_path):
+    stack = with_files(tmp_path)
+    for text in ("hello everyone", "midterm", "CS301", "hello midterm", "midterm 2024", "see you at the midterm"):
+        stack.send(text)
+    assert stack.adapter.documents == [] and stack.replies == [] and stack.adapter.reactions == []
+
+
+def test_plain_requests_stay_silent_in_a_group_where_ak_is_off(tmp_path):
+    stack = with_files(tmp_path)
+    stack.as_owner("!ak off")
+    stack.adapter.sent.clear()
+    stack.adapter.reactions.clear()
+    stack.send("CS301 midterm")
+    assert stack.adapter.documents == [] and stack.replies == [] and stack.adapter.reactions == []
+
+
+def test_several_books_are_listed_in_order_and_an_unavailable_one_is_reported(tmp_path):
+    stack = files_for_books(tmp_path)
+    stack.send("CS101 MTH101 ENG101 midterm files")
+    overview = replies.materials_overview(
+        "Midterm Files",
+        [
+            ("CS101", ["CS101 Chapter 1.pdf", "CS101 Notes.pdf"]),
+            ("MTH101", ["MTH101 Book.pdf"]),
+            ("ENG101", []),
+        ],
+    )
+    assert stack.replies[0] == overview
+    assert overview.index("CS101") < overview.index("MTH101") < overview.index("ENG101")
+    assert "ENG101*\n• Not available." in overview
+    assert stack.replies[1] == replies.materials_sending(3, 3, "CS101, MTH101")
+    assert sent_names(stack) == ["CS101 Chapter 1.pdf", "CS101 Notes.pdf", "MTH101 Book.pdf"]
+    assert stack.replies[-1] == replies.materials_done(
+        "111222333444555", "CS101, MTH101", "Midterm Files", 3, ["ENG101"]
+    )
+    assert "Not available:* ENG101" in stack.replies[-1]
+    assert stack.adapter.reactions[-1][2] == "✅"
+
+
+def test_the_order_the_books_were_asked_in_is_kept(tmp_path):
+    stack = files_for_books(tmp_path)
+    stack.send("midterm MTH101 CS101")
+    assert sent_names(stack) == ["MTH101 Book.pdf", "CS101 Chapter 1.pdf", "CS101 Notes.pdf"]
+    assert stack.replies[0].index("1. MTH101") < stack.replies[0].index("2. CS101")
+
+
+def test_every_book_unavailable_says_so_for_each_and_gets_a_cross(tmp_path):
+    stack = files_for_books(tmp_path)
+    stack.send("ENG101 MCM101 midterm")
+    assert stack.adapter.documents == []
+    assert stack.replies == [replies.materials_overview("Midterm Files", [("ENG101", []), ("MCM101", [])])]
+    assert stack.replies[0].count("Not available.") == 2
+    assert stack.adapter.reactions[-1][2] == "❌"
+
+
+def test_a_single_unavailable_book_keeps_its_own_message(tmp_path):
+    stack = files_for_books(tmp_path)
+    stack.send("ENG101 midterm")
+    assert stack.replies == [replies.materials_missing("Midterm Files", "ENG101")]
+
+
+def test_the_same_book_twice_is_searched_once(tmp_path):
+    stack = files_for_books(tmp_path)
+    stack.send("CS101 cs101 MTH101 midterm")
+    assert sent_names(stack) == ["CS101 Chapter 1.pdf", "CS101 Notes.pdf", "MTH101 Book.pdf"]
+
+
+def test_finalterm_and_handouts_work_with_several_books_too(tmp_path):
+    for text, category in (("CS101 MTH101 finalterm files", "final_term_files"), ("handouts CS101 MTH101", "handouts")):
+        folder = tmp_path / category
+        folder.mkdir()
+        stack = files_for_books(folder, category)
+        stack.send(text)
+        assert sent_names(stack) == ["CS101 Chapter 1.pdf", "CS101 Notes.pdf", "MTH101 Book.pdf"]
+
+
+def test_the_commands_with_an_exclamation_mark_take_several_books_too(tmp_path):
+    stack = files_for_books(tmp_path)
+    stack.send("!midterm files CS101 MTH101")
+    assert len(stack.adapter.documents) == 3
+    assert stack.replies[0].startswith("📚 *MIDTERM FILES*")
+
+
+def test_too_many_books_in_one_message_is_refused_not_trimmed(tmp_path):
+    stack = files_for_books(tmp_path)
+    codes = " ".join(f"AB{100 + n}" for n in range(9))
+    stack.send(f"{codes} midterm")
+    assert stack.replies == [replies.too_many_books(8)]
+    assert stack.adapter.documents == []
+    assert stack.adapter.reactions[-1][2] == "❌"
+
+
+def test_files_of_several_books_are_sent_five_at_a_time_across_books(tmp_path):
+    books = {"CS101": [f"CS101 Part {n}.pdf" for n in range(1, 5)], "MTH101": [f"MTH101 Part {n}.pdf" for n in range(1, 5)]}
+    stack = files_for_books(tmp_path, books=books)
+    stack.send("CS101 MTH101 midterm")
+    assert stack.replies[1] == replies.materials_sending(5, 8, "CS101, MTH101")
+    assert len(stack.adapter.documents) == 5
+    assert stack.adapter.button_messages[-1][1] == replies.materials_progress("CS101, MTH101", 5, 3)
+    stack.send("!more")
+    assert len(stack.adapter.documents) == 8
+    assert stack.replies[-1] == replies.materials_done("111222333444555", "CS101, MTH101", "Midterm Files", 8)
+    assert sent_names(stack)[:4] == [f"CS101 Part {n}.pdf" for n in range(1, 5)]
+    assert sent_names(stack)[4:] == [f"MTH101 Part {n}.pdf" for n in range(1, 5)]
+
+
+def test_a_second_request_cannot_overlap_files_still_being_sent(tmp_path):
+    stack = with_files(tmp_path)
+    handler = stack.router._groups
+    event = stack.event("CS301 midterm")
+    handler._sending.add((GROUP, handler._actor(event)))  # their first list is still going out
+    stack.router.handle_event(event)
+    assert stack.replies[-1] == replies.batch_busy()
+    assert stack.adapter.documents == []
+    handler._sending.clear()
+    stack.send("CS301 midterm")  # once it has finished, a new request works again
+    assert len(stack.adapter.documents) == 1
+
+
+def test_a_list_waits_for_three_minutes_not_longer(tmp_path):
+    stack = seven_files(tmp_path)
+    handler = stack.router._groups
+    handler._clock = lambda: 1000.0
+    stack.send("CS301 handouts")
+    handler._clock = lambda: 1000.0 + 179
+    stack.send("!more")
+    assert len(stack.adapter.documents) == 7
+    stack.send("CS301 handouts")
+    handler._clock = lambda: 2000.0 + 181
+    stack.send("!more")
+    assert stack.replies[-1] == replies.batch_expired()
+    assert len(stack.adapter.documents) == 12

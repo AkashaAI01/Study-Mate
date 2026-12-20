@@ -23,12 +23,18 @@ from backend.core.pending import (
 from backend.core.permissions import AdminChecker, is_owner
 from backend.core.rate_limit import SlidingWindowLimiter
 from backend.database import session_scope
-from backend.materials.categories import CATEGORY_LABELS, MENU_CHOICES
+from backend.materials.categories import (
+    CATEGORY_LABELS,
+    MAX_BOOK_CODES_PER_REQUEST,
+    MENU_CHOICES,
+    MaterialRequest,
+    parse_material_request,
+)
 from backend.materials.drive import DriveError, file_extension
 from backend.services import group_service, group_timer, material_service
 from backend.services.ai_assistant import AIAssistant, is_addressed_to_ak
 from backend.services.drive_knowledge import DriveKnowledge, IndexReport
-from backend.services.drive_library import DriveLibrary
+from backend.services.drive_library import DriveLibrary, collect_files
 from backend.services.material_service import MaterialInfo
 from backend.services.personalized import is_personal_instruction
 from backend.whatsapp.adapter import AdapterError, Button, WhatsAppAdapter
@@ -58,7 +64,7 @@ ASK_PER_GROUP_PER_MINUTE = 10
 FILES_PER_USER_PER_MINUTE = 3
 CHAT_PER_USER_PER_MINUTE = 6
 MAX_FILES_PER_REQUEST = 5  # one batch never floods the group with files
-BATCH_TTL_SECONDS = 15 * 60  # how long the More / Stop buttons keep working
+BATCH_TTL_SECONDS = 3 * 60  # how long the More / Stop buttons keep working
 MAX_OPEN_BATCHES = 500  # file lists remembered at once (oldest are forgotten first)
 REACT_OK = "✅"  # a command AK accepted
 REACT_REFUSED = "❌"  # a command AK could not carry out (not allowed, wrong usage, ...)
@@ -81,6 +87,9 @@ class FileBatch:
     expires_at: float = 0.0
     busy: bool = False
     label: str = field(default="")
+    owners: list = field(default_factory=list)  # the book code each file is listed under
+    missing: list = field(default_factory=list)  # requested books that had no files
+    multi: bool = False  # several books were asked for in one message
 
 # Which setting column each rule uses, how its warning is worded, and its label.
 RULES = {
@@ -212,6 +221,7 @@ class GroupHandler:
         self._now = group_timer.local_now  # tests replace this clock
         self._clock = time.monotonic  # for the More / Stop buttons; tests replace it
         self._batches: dict[tuple[str, str], FileBatch] = {}
+        self._sending: set[tuple[str, str]] = set()  # who is being sent files right now
         self._batch_lock = threading.Lock()
 
     # -- small helpers ------------------------------------------------
@@ -1121,6 +1131,9 @@ class GroupHandler:
                     return self._fetch_materials(
                         event, session, MENU_CHOICES[text], book_code
                     )
+            request = parse_material_request(text)
+            if request is not None:
+                return self._request_materials(event, session, request)
         if duplicate or speaker is None or not text:
             return None
         if not speaker.can_receive_ai_reply:  # the one gate in front of every AI answer
@@ -1132,6 +1145,20 @@ class GroupHandler:
         ):
             return None  # AK does not answer everything: only when it is addressed
         return self._ai_reply(event, text, speaker, member)
+
+    def _request_materials(
+        self, event: IncomingEvent, session: Session, request: MaterialRequest
+    ) -> Deferred:
+        """A plain-words request ("CS101 midterm"): the same as the matching command."""
+        if len(request.codes) > MAX_BOOK_CODES_PER_REQUEST:
+            self._react(event, REACT_REFUSED)
+            self._say(event, replies.too_many_books(MAX_BOOK_CODES_PER_REQUEST), notice=True)
+            return None
+        category = material_service.COMMAND_CATEGORY[request.command]
+        deferred = self._fetch_materials(event, session, category, request.codes)
+        if deferred is None:  # drive not connected, or too many requests: no check mark
+            self._react(event, REACT_REFUSED)
+        return deferred
 
     def _ai_reply(
         self, event: IncomingEvent, text: str, speaker: Speaker, member: str
@@ -1190,22 +1217,34 @@ class GroupHandler:
     ) -> Deferred:
         """!handouts / !midterm files / !finalterm files / !assignments <book code>."""
         args = self._book_code_args(command)
-        if len(args) != 1:
+        if not args:
             usage = "assignments" if command.name == "assignment" else command.name
             self._refuse(event, replies.material_usage(usage))
             return None
-        code = material_service.normalize_book_code(args[0])
-        if code is None:
-            self._refuse(event, replies.invalid_book_code())
+        codes: list[str] = []  # in the order written, each book once
+        for arg in args:
+            code = material_service.normalize_book_code(arg)
+            if code is None:
+                self._refuse(event, replies.invalid_book_code())
+                return None
+            if code not in codes:
+                codes.append(code)
+        if len(codes) > MAX_BOOK_CODES_PER_REQUEST:
+            self._refuse(event, replies.too_many_books(MAX_BOOK_CODES_PER_REQUEST))
             return None
         category = material_service.COMMAND_CATEGORY[command.name]
-        return self._fetch_materials(event, session, category, code)
+        return self._fetch_materials(event, session, category, tuple(codes))
 
     def _fetch_materials(
-        self, event: IncomingEvent, session: Session, category: str, book_code: str
+        self,
+        event: IncomingEvent,
+        session: Session,
+        category: str,
+        book_codes: str | tuple[str, ...],
     ) -> Deferred:
-        """Look in Google Drive for this category + book code and send what is found.
+        """Look in Google Drive for this category + book code(s) and send what is found.
         Any group where AK is ON may ask: there is no per-group file list."""
+        codes = (book_codes,) if isinstance(book_codes, str) else tuple(book_codes)
         if self._drive is None:
             self._refuse(event, replies.drive_not_connected())
             return None
@@ -1213,30 +1252,75 @@ class GroupHandler:
             self._refuse(event, replies.SLOW_DOWN)
             return None
         _OUTCOME.set("later")  # the slow part reacts once it knows what the library has
-        return lambda: self._send_from_drive(event, category, book_code)
+        return lambda: self._send_from_drive(event, category, codes)
 
     def _send_from_drive(
-        self, event: IncomingEvent, category: str, book_code: str
+        self, event: IncomingEvent, category: str, codes: tuple[str, ...]
+    ) -> None:
+        key = (event.chat_id, self._actor(event))
+        if not self._claim_sending(key):  # this person's earlier files are still going out
+            self._react(event, REACT_REFUSED)
+            self._say(event, replies.batch_busy(), notice=True)
+            return
+        try:
+            self._share_from_drive(event, category, codes)
+        finally:
+            self._release_sending(key)
+
+    def _share_from_drive(
+        self, event: IncomingEvent, category: str, codes: tuple[str, ...]
     ) -> None:
         label = CATEGORY_LABELS[category]
         try:
-            files = self._drive.find(category, book_code)  # network: slow, so deferred
+            # Drive is asked once for the category (the listing is remembered); each book
+            # is then picked out of it, in the order it was asked for.
+            results = [(code, self._drive.find(category, code)) for code in codes]
         except DriveError as err:
             logger.warning("drive: lookup failed: %s", err)
             self._react(event, REACT_REFUSED)
             self._say(event, replies.drive_unavailable(), notice=True)
             return
+        files, owners, missing = collect_files(results)
         if not files:
             self._react(event, REACT_REFUSED)
-            self._say(event, replies.materials_missing(label, book_code), notice=True)
+            if len(codes) == 1:
+                self._say(event, replies.materials_missing(label, codes[0]), notice=True)
+            else:  # say so for every book instead of staying silent
+                overview = replies.materials_overview(label, [(c, []) for c in codes])
+                self._send_essential(event, overview)
             return
         self._react(event, REACT_OK)
+        multi = len(codes) > 1
+        if multi:  # the files of each book, separated and in the order asked
+            rows = [(code, [f.name for f in found]) for code, found in results]
+            self._send_essential(event, replies.materials_overview(label, rows))
         batch = FileBatch(
-            event.chat_id, self._actor(event), book_code, list(files), label=label
+            event.chat_id,
+            self._actor(event),
+            ", ".join(code for code in codes if code not in missing),
+            list(files),
+            label=label,
+            owners=owners,
+            missing=missing,
+            multi=multi,
         )
         self._forget_batch(batch.chat_id, batch.actor)  # a new request replaces the old list
         batch.busy = True
         self._send_batch(event, batch)
+
+    def _claim_sending(self, key: tuple[str, str]) -> bool:
+        """One person gets one list of files at a time: no second request, and no !more,
+        may run while their files are going out."""
+        with self._batch_lock:
+            waiting = self._batches.get(key)
+            if key in self._sending or (waiting is not None and waiting.busy):
+                return False
+            self._sending.add(key)
+            return True
+
+    def _release_sending(self, key: tuple[str, str]) -> None:
+        with self._batch_lock:
+            self._sending.discard(key)
 
     # -- sending files five at a time, with the More / Stop buttons -------------------
     def _send_batch(self, event: IncomingEvent, batch: FileBatch) -> None:
@@ -1250,7 +1334,8 @@ class GroupHandler:
                 replies.materials_sending(len(chunk), waiting, batch.book_code),
                 notice=True,
             )
-            for file in chunk:
+            for offset, file in enumerate(chunk):
+                owner = batch.owners[batch.sent + offset]  # the book this file is listed under
                 try:
                     stored_name = self._drive.local_copy(file)
                 except DriveError as err:
@@ -1264,10 +1349,10 @@ class GroupHandler:
                     if file.name.lower().endswith(extension)
                     else file.name
                 )
-                info = MaterialInfo(
-                    0, title, batch.book_code, 0, stored_name, batch.book_code, batch.label
-                )
-                if not self._send_file(event, info, extension):
+                info = MaterialInfo(0, title, owner, 0, stored_name, owner, batch.label)
+                if not self._send_file(
+                    event, info, extension, owner if batch.multi else None
+                ):
                     # stop at the first failure instead of repeating the error
                     self._forget_batch(batch.chat_id, batch.actor)
                     return
@@ -1291,6 +1376,7 @@ class GroupHandler:
             batch.book_code,
             batch.label,
             len(batch.files),
+            batch.missing,
         )
         self._send_essential(event, text, [who] if who else None)
 
@@ -1359,7 +1445,9 @@ class GroupHandler:
                 chat == event.chat_id and b.expires_at > self._clock()
                 for (chat, _), b in self._batches.items()
             )
-            busy = batch is not None and batch.busy
+            busy = batch is not None and (
+                batch.busy or (event.chat_id, self._actor(event)) in self._sending
+            )
             if batch is not None and not busy:
                 batch.busy = True  # a double tap must not send the same files twice
         if batch is None:
@@ -1384,7 +1472,11 @@ class GroupHandler:
         self._say(event, replies.materials_stopped(batch.sent, left), notice=True)
 
     def _send_file(
-        self, event: IncomingEvent, material: MaterialInfo, extension: str = ".pdf"
+        self,
+        event: IncomingEvent,
+        material: MaterialInfo,
+        extension: str = ".pdf",
+        book_code: str | None = None,
     ) -> bool:
         path = Path(self._settings.uploads_dir).resolve() / material.stored_name
         if not path.is_file():
@@ -1396,7 +1488,7 @@ class GroupHandler:
                 event.chat_id,
                 str(path),
                 safe_filename(material.title, extension),
-                replies.library_sending(material.title),
+                replies.library_sending(material.title, book_code),
             )
         except AdapterError as err:
             logger.warning("library: could not send file: %s", err)
