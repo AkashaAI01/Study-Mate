@@ -182,9 +182,9 @@ def test_the_nightly_job_uses_the_configured_limits(sessions, monkeypatch):
 
 
 # ---- many things at once ---------------------------------------------------------------------------
-def test_sqlite_is_set_up_for_many_writers(sessions):
+def test_sqlite_uses_delete_journal_mode(sessions):
     with session_scope(sessions) as session:
-        assert session.execute(text("PRAGMA journal_mode")).scalar() == "wal"
+        assert session.execute(text("PRAGMA journal_mode")).scalar() == "delete"
         assert session.execute(text("PRAGMA busy_timeout")).scalar() == 30000
 
 
