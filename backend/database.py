@@ -1,4 +1,7 @@
 import importlib
+import logging
+import sqlite3
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -8,13 +11,52 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from backend.config import settings
 
+logger = logging.getLogger(__name__)
+
+# WAL does not work on network drives such as an Azure Files mount, so the default is the
+# classic DELETE mode. Use WAL only when the database is on a local disk.
+JOURNAL_MODES = {"DELETE", "TRUNCATE", "WAL"}
+LOCK_RETRIES = 10  # a new revision can start while the old one still holds the file
+LOCK_RETRY_SECONDS = 3
+
 
 class Base(DeclarativeBase):
     """Parent class of every database table."""
 
 
-def make_engine(url: str) -> Engine:
+def _apply_sqlite_settings(dbapi_connection, journal_mode: str) -> None:
+    """Busy timeout and journal mode for one new SQLite connection. A lock error is
+    retried for about 30 seconds (the old container may still be shutting down)."""
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA busy_timeout=30000")
+        for attempt in range(1, LOCK_RETRIES + 1):
+            try:
+                cursor.execute(f"PRAGMA journal_mode={journal_mode}")
+                return
+            except sqlite3.OperationalError as err:
+                if attempt == LOCK_RETRIES:
+                    logger.error(
+                        "SQLite could not set journal_mode=%s (%s). If the database is "
+                        "on an Azure Files share and was used in WAL mode, convert it "
+                        "once with scripts/fix_sqlite_wal.py.",
+                        journal_mode,
+                        err,
+                    )
+                    raise
+                logger.warning(
+                    "SQLite is locked (%s); retry %d/%d", err, attempt, LOCK_RETRIES
+                )
+                time.sleep(LOCK_RETRY_SECONDS)
+    finally:
+        cursor.close()
+
+
+def make_engine(url: str, journal_mode: str | None = None) -> Engine:
     if url.startswith("sqlite"):
+        mode = (journal_mode or settings.sqlite_journal_mode).upper()
+        if mode not in JOURNAL_MODES:
+            raise ValueError(f"SQLITE_JOURNAL_MODE must be one of {sorted(JOURNAL_MODES)}")
         engine = create_engine(
             url, connect_args={"check_same_thread": False, "timeout": 30}
         )
@@ -22,12 +64,7 @@ def make_engine(url: str) -> Engine:
 
             @event.listens_for(engine, "connect")
             def _sqlite_settings(dbapi_connection, _record):
-                # DELETE journal mode is used for compatibility with Azure Files.
-                # Busy timeout allows SQLite to wait when the database is temporarily locked.
-                cursor = dbapi_connection.cursor()
-                cursor.execute("PRAGMA journal_mode=DELETE")
-                cursor.execute("PRAGMA busy_timeout=30000")
-                cursor.close()
+                _apply_sqlite_settings(dbapi_connection, mode)
 
         return engine
     return create_engine(url)

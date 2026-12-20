@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     adapter_debug: str = ""
     adapter_log_level: str = ""
     database_url: str = "sqlite:///storage/study_mate.db"
+    # DELETE works on Azure Files (network storage). WAL is faster but only for a local disk.
+    sqlite_journal_mode: str = "DELETE"
     # Study materials (Day 4)
     uploads_dir: str = "storage/uploads"
     chroma_path: str = "storage/chroma"

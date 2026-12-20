@@ -35,6 +35,7 @@ At minimum configure the values required by your existing app:
 - `OWNER_NUMBER` and `MASTER_OWNER_ID` where used
 - `DRIVE_API_KEY` and `DRIVE_FOLDER_ID`, or the service-account file configuration
 - `DATABASE_URL=sqlite:////app/storage/study_mate.db`
+- `SQLITE_JOURNAL_MODE=DELETE` (the default; never use `WAL` on an Azure Files mount)
 - `UPLOADS_DIR=/app/storage/uploads`
 - `CHROMA_PATH=/app/storage/chroma`
 - `BACKEND_URL=http://127.0.0.1:8000`
@@ -86,3 +87,17 @@ Configure the Container App's managed identity with AcrPull on the registry.
 
 The workflow updates the image only. It does not create Azure resources, change
 secrets, or modify persistent volume mounts.
+
+## If AK crashes at start with "sqlite3.OperationalError: locking protocol"
+
+The database on the Azure Files share was last used in WAL mode, which cannot work on
+network storage. Convert it once:
+
+1. Stop the app: set min and max replicas to 0 (or `az containerapp revision deactivate`
+   every old revision). Only ONE revision with ONE replica may ever use the database.
+2. Download `study_mate.db` and, if they exist, `study_mate.db-wal` and `study_mate.db-shm`
+   from the share (Azure portal > Storage account > File shares, or `az storage file download`).
+3. On your computer: `python scripts/fix_sqlite_wal.py study_mate.db study_mate.fixed.db`
+4. On the share: delete `study_mate.db-wal` and `study_mate.db-shm`, rename the old
+   `study_mate.db` to `study_mate.db.bak`, upload the fixed file as `study_mate.db`.
+5. Set replicas back to 1.
