@@ -22,10 +22,10 @@ def make_engine(url: str) -> Engine:
 
             @event.listens_for(engine, "connect")
             def _sqlite_settings(dbapi_connection, _record):
-                # Many group messages are written at the same moment: WAL lets readers
-                # and one writer work together, and a busy timeout waits instead of failing.
+                # DELETE journal mode is used for compatibility with Azure Files.
+                # Busy timeout allows SQLite to wait when the database is temporarily locked.
                 cursor = dbapi_connection.cursor()
-                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA journal_mode=DELETE")
                 cursor.execute("PRAGMA busy_timeout=30000")
                 cursor.close()
 
