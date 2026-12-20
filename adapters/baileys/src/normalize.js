@@ -52,6 +52,27 @@ export function extractText(content) {
   );
 }
 
+// A tap on one of AK's buttons arrives as a reply message. AK's buttons only ever carry a
+// command word such as "!more", and a tap is handed to the backend as if the person had
+// typed that word. Anything else is ignored.
+const BUTTON_COMMAND_RE = /^![a-z]{2,20}$/;
+
+/** The command behind a button tap (new-style quick reply, classic or template button), or null. */
+export function extractButtonReply(content) {
+  let id = null;
+  const native = content?.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+  if (native) {
+    try {
+      id = JSON.parse(native)?.id ?? null;
+    } catch {
+      id = null;
+    }
+  }
+  id ??= content?.buttonsResponseMessage?.selectedButtonId ?? null;
+  id ??= content?.templateButtonReplyMessage?.selectedId ?? null;
+  return typeof id === "string" && BUTTON_COMMAND_RE.test(id) ? id : null;
+}
+
 const MAX_QUOTED_TEXT = 500;
 
 /** What the replied-to message was: its ID, its kind and a short piece of its text. */
@@ -114,7 +135,7 @@ export function normalizeMessage(msg) {
   const senderId = present[0] ?? null;
   const senderAltId = present.find((value) => value !== senderId) ?? null;
 
-  const text = extractText(content);
+  const text = extractText(content) ?? extractButtonReply(content);
 
   const context = getContextInfo(content);
 

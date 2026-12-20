@@ -19,6 +19,7 @@ from backend.materials.drive import (
     DriveFile,
     clean_folder_id,
     config_problems,
+    file_extension,
     folder_ids_from_settings,
 )
 from backend.services.drive_library import DriveLibrary
@@ -391,3 +392,86 @@ def test_no_credentials_appear_in_the_default_settings():
     text = repr(settings().model_dump(mode="json"))
     assert "BEGIN PRIVATE KEY" not in text
     assert httpx  # (the fake Drive uses httpx.MockTransport)
+
+# ---- every file format, not only PDFs ------------------------------------------------
+def test_every_format_is_listed_and_the_pdf_list_keeps_only_pdfs(drive):
+    drive.add_pdf("handouts", "h1aaaaaaaaaa", "CS301 - Lecture.pdf", ["x"])
+    drive.add_other("handouts", "w1aaaaaaaaaa", "CS301 - Notes.docx")
+    drive.add_other("handouts", "t1aaaaaaaaaa", "CS301 - Readme.txt")
+    drive.add_other("handouts", "c1aaaaaaaaaa", "CS301 - Code.cpp")
+    client = drive.client()
+    assert [f.name for f in client.list_files("handouts")] == [  # Drive lists them by name
+        "CS301 - Code.cpp",
+        "CS301 - Lecture.pdf",
+        "CS301 - Notes.docx",
+        "CS301 - Readme.txt",
+    ]
+    assert [f.name for f in client.list_pdfs("handouts")] == ["CS301 - Lecture.pdf"]
+
+
+def test_the_library_finds_any_format_unless_asked_for_pdfs_only(drive, tmp_path):
+    drive.add_pdf("handouts", "h1aaaaaaaaaa", "CS301 - Lecture.pdf", ["x"])
+    drive.add_other("handouts", "w1aaaaaaaaaa", "CS301 - Notes.docx")
+    drive.add_other("handouts", "c1aaaaaaaaaa", "CS301 - Code.cpp")
+    library = make_library(drive, tmp_path, [0.0])
+    assert [f.name for f in library.find("handouts", "CS301")] == [
+        "CS301 - Code.cpp",
+        "CS301 - Lecture.pdf",
+        "CS301 - Notes.docx",
+    ]
+    only_pdfs = library.find("handouts", "CS301", pdf_only=True)
+    assert [f.name for f in only_pdfs] == ["CS301 - Lecture.pdf"]
+
+
+def test_a_copy_keeps_the_extension_of_its_file(drive, tmp_path):
+    drive.add_other("handouts", "w1aaaaaaaaaa", "CS301 - Notes.docx", b"PK-word")
+    drive.add_other("handouts", "c1aaaaaaaaaa", "CS301 - Code.cpp", b"int main() {}")
+    library = make_library(drive, tmp_path, [0.0])
+    for file in library.find("handouts", "CS301"):
+        stored = library.local_copy(file)
+        assert stored.endswith(file_extension(file.name))
+        assert library.path_of(stored).read_bytes()  # a non-PDF is not checked for PDF bytes
+    assert drive.download_calls == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "extension"),
+    [
+        ("Notes.DOCX", ".docx"),
+        ("main.cpp", ".cpp"),
+        ("CS301 - Lecture 1.pdf", ".pdf"),
+        ("archive.tar.gz", ".gz"),
+        ("no extension", ".bin"),
+        ("weird.ext/../../x", ".bin"),
+        ("strange.thisisfartoolong", ".bin"),
+    ],
+)
+def test_the_extension_of_a_file_name(name, extension):
+    assert file_extension(name) == extension
+
+
+def test_google_docs_sheets_and_slides_are_exported_as_office_files(drive, tmp_path):
+    drive.add_other("handouts", "gd1aaaaaaaaa", "CS301 - Notes", b"word", "application/vnd.google-apps.document")
+    drive.add_other("handouts", "gs1aaaaaaaaa", "CS301 - Marks.xlsx", b"sheet", "application/vnd.google-apps.spreadsheet")
+    drive.add_other("handouts", "gp1aaaaaaaaa", "CS301 - Slides", b"slides", "application/vnd.google-apps.presentation")
+    drive.add_other("handouts", "gf1aaaaaaaaa", "CS301 - Quiz form", b"", "application/vnd.google-apps.form")
+    drive.add_other("handouts", "gx1aaaaaaaaa", "CS301 - Link", b"", "application/vnd.google-apps.shortcut")
+    client = drive.client()
+    files = client.list_files("handouts")
+    assert [f.name for f in files] == [  # the form and the shortcut are left out
+        "CS301 - Marks.xlsx",  # already ends with the extension: not added twice
+        "CS301 - Notes.docx",
+        "CS301 - Slides.pptx",
+    ]
+    notes = next(f for f in files if f.name == "CS301 - Notes.docx")
+    saved = client.download(notes, tmp_path / "out" / "notes.docx", 1_000_000)
+    assert saved.read_bytes() == b"word"
+    assert drive.exports == [
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    ]
+
+
+def test_sending_allows_60_mb_by_default_and_reading_pdfs_stays_at_20():
+    config = settings()
+    assert config.max_send_mb == 60
+    assert config.max_pdf_mb == 20

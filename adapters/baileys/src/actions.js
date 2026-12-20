@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import { downloadMediaMessage, jidNormalizedUser } from "@whiskeysockets/baileys";
+import { downloadMediaMessage, generateWAMessageFromContent, jidNormalizedUser, proto } from "@whiskeysockets/baileys";
 
 import { mediaPart, mediaStore } from "./media.js";
 
@@ -67,6 +67,48 @@ export async function sendText(sock, { chat_id, text, mentions, hidden_mentions 
   return { message_id: sent?.key?.id ?? null };
 }
 
+// What WhatsApp is told a file is. Any other extension is sent as a plain binary file.
+const MIME_TYPES = {
+  ".pdf": "application/pdf",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".xls": "application/vnd.ms-excel",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".ppt": "application/vnd.ms-powerpoint",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".xml": "application/xml",
+  ".html": "text/html",
+  ".rtf": "application/rtf",
+  ".zip": "application/zip",
+  ".rar": "application/vnd.rar",
+  ".7z": "application/x-7z-compressed",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
+  // source code (cpp, c, h, py, java, js, ...) has no official type: text/plain keeps it readable
+  ".cpp": "text/plain",
+  ".c": "text/plain",
+  ".h": "text/plain",
+  ".hpp": "text/plain",
+  ".cc": "text/plain",
+  ".py": "text/plain",
+  ".java": "text/plain",
+  ".js": "text/plain",
+  ".sql": "text/plain",
+};
+const EXTENSION_RE = /^\.[a-z0-9]{1,10}$/;
+
+export function mimeTypeFor(extension) {
+  return MIME_TYPES[extension] ?? "application/octet-stream";
+}
+
 export async function sendDocument(sock, { chat_id, file_path, file_name, caption }, { filesDir, maxBytes }) {
   requireChat(chat_id);
   if (typeof file_path !== "string" || !file_path) throw new ActionError(400, "bad_request", "file_path is required");
@@ -79,8 +121,9 @@ export async function sendDocument(sock, { chat_id, file_path, file_name, captio
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new ActionError(403, "forbidden_path", "file must be inside storage/uploads");
   }
-  if (path.extname(resolved).toLowerCase() !== ".pdf") {
-    throw new ActionError(400, "bad_request", "only .pdf files can be sent");
+  const extension = path.extname(resolved).toLowerCase();
+  if (!EXTENSION_RE.test(extension)) {
+    throw new ActionError(400, "bad_request", "the file needs a normal extension such as .pdf or .docx");
   }
 
   let stat;
@@ -94,7 +137,7 @@ export async function sendDocument(sock, { chat_id, file_path, file_name, captio
 
   const sent = await sock.sendMessage(chat_id, {
     document: await fs.readFile(resolved),
-    mimetype: "application/pdf",
+    mimetype: mimeTypeFor(extension),
     fileName: file_name || path.basename(resolved),
     caption,
   });
@@ -112,6 +155,99 @@ export async function deleteMessage(sock, { chat_id, message_id, participant, fr
   await sock.sendMessage(chat_id, { delete: key });
   // "accepted" only means WhatsApp took the request; confirm by looking in the chat.
   return { accepted: true };
+}
+
+const MAX_EMOJI_CHARS = 16;
+
+/** React to a message with an emoji, e.g. the ✅ AK puts on a command it accepted. */
+export async function sendReaction(sock, { chat_id, message_id, emoji, participant, from_me }) {
+  requireChat(chat_id);
+  if (typeof message_id !== "string" || !message_id || message_id.length > 200) {
+    throw new ActionError(400, "bad_request", "message_id must be a non-empty string");
+  }
+  if (typeof emoji !== "string" || !emoji || emoji.length > MAX_EMOJI_CHARS) {
+    throw new ActionError(400, "bad_request", "emoji must be a short, non-empty string");
+  }
+  const key = { remoteJid: chat_id, id: message_id, fromMe: from_me === true };
+  if (participant) {
+    requireUser(participant, "participant");
+    if (chat_id.endsWith("@g.us")) key.participant = participant;
+  }
+  await sock.sendMessage(chat_id, { react: { text: emoji, key } });
+  return { accepted: true };
+}
+
+const MAX_BUTTONS = 3;
+const MAX_BUTTON_TEXT = 25;
+const MAX_FOOTER_CHARS = 60;
+// A button's ID comes back to the backend as if the person had typed it, so it must be a
+// plain command word such as "!more".
+const BUTTON_ID_RE = /^![a-z]{2,20}$/;
+
+/**
+ * Send a message with tappable quick-reply buttons (the "↩ More 5 Files" / "↩ Stop" look).
+ * Baileys has no ready-made call for this, so it builds a WhatsApp "native flow"
+ * interactive message and relays it with the extra nodes WhatsApp expects. When a person
+ * taps a button, normalize.js turns the tap into a text message holding the button ID.
+ */
+export async function sendButtons(sock, { chat_id, text, buttons, footer }) {
+  requireChat(chat_id);
+  if (typeof text !== "string" || !text.trim()) throw new ActionError(400, "bad_request", "text is required");
+  if (text.length > MAX_TEXT_CHARS) throw new ActionError(400, "bad_request", `text is longer than ${MAX_TEXT_CHARS} characters`);
+  if (footer !== undefined && (typeof footer !== "string" || footer.length > MAX_FOOTER_CHARS)) {
+    throw new ActionError(400, "bad_request", `footer must be a string of at most ${MAX_FOOTER_CHARS} characters`);
+  }
+  if (!Array.isArray(buttons) || buttons.length < 1 || buttons.length > MAX_BUTTONS) {
+    throw new ActionError(400, "bad_request", `buttons must be a list of 1 to ${MAX_BUTTONS} items`);
+  }
+  for (const button of buttons) {
+    if (typeof button?.id !== "string" || !BUTTON_ID_RE.test(button.id)) {
+      throw new ActionError(400, "bad_request", "each button id must be a command like !more");
+    }
+    if (typeof button.text !== "string" || !button.text.trim() || button.text.length > MAX_BUTTON_TEXT) {
+      throw new ActionError(400, "bad_request", `each button text must be 1 to ${MAX_BUTTON_TEXT} characters`);
+    }
+  }
+
+  const interactive = proto.Message.InteractiveMessage.create({
+    body: proto.Message.InteractiveMessage.Body.create({ text }),
+    footer: footer ? proto.Message.InteractiveMessage.Footer.create({ text: footer }) : undefined,
+    header: proto.Message.InteractiveMessage.Header.create({ hasMediaAttachment: false }),
+    nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
+      buttons: buttons.map((button) => ({
+        name: "quick_reply",
+        buttonParamsJson: JSON.stringify({ display_text: button.text, id: button.id }),
+      })),
+    }),
+  });
+  const message = generateWAMessageFromContent(
+    chat_id,
+    {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+          interactiveMessage: interactive,
+        },
+      },
+    },
+    { userJid: sock.user?.id },
+  );
+  const additionalNodes = [
+    {
+      tag: "biz",
+      attrs: {},
+      content: [
+        {
+          tag: "interactive",
+          attrs: { type: "native_flow", v: "1" },
+          content: [{ tag: "native_flow", attrs: { v: "9", name: "mixed" } }],
+        },
+      ],
+    },
+  ];
+  if (!chat_id.endsWith("@g.us")) additionalNodes.push({ tag: "bot", attrs: { biz_bot: "1" } });
+  await sock.relayMessage(chat_id, message.message, { messageId: message.key.id, additionalNodes });
+  return { message_id: message.key?.id ?? null };
 }
 
 export async function removeMember(sock, { chat_id, member_id }) {

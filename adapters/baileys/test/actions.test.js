@@ -9,7 +9,9 @@ import {
   deleteMessage,
   getGroupInfo,
   removeMember,
+  sendButtons,
   sendDocument,
+  sendReaction,
   sendText,
 } from "../src/actions.js";
 
@@ -61,10 +63,10 @@ test("sendText rejects bad chat ids, empty and oversized text", async () => {
   assert.equal(sock.calls.length, 0);
 });
 
-test("sendDocument only reads PDFs inside the allowed folder", async () => {
+test("sendDocument only reads files inside the allowed folder", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ak-"));
   await fs.writeFile(path.join(dir, "notes.pdf"), "%PDF-1.4 test");
-  await fs.writeFile(path.join(dir, "notes.txt"), "text");
+  await fs.writeFile(path.join(dir, "noextension"), "text");
   const opts = { filesDir: dir, maxBytes: 100 };
   const sock = fakeSock();
 
@@ -74,7 +76,7 @@ test("sendDocument only reads PDFs inside the allowed folder", async () => {
   assert.equal(sock.calls[0].content.fileName, "notes.pdf");
 
   await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "..", "secret.pdf") }, opts), 403, "forbidden_path");
-  await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "notes.txt") }, opts), 400, "bad_request");
+  await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "noextension") }, opts), 400, "bad_request");
   await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "missing.pdf") }, opts), 404, "file_not_found");
   await rejects(sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "notes.pdf") }, { filesDir: dir, maxBytes: 3 }), 413, "file_too_large");
 });
@@ -233,4 +235,106 @@ test("download_media checks its inputs", async () => {
   await rejects(bad({ chat_id: GROUP, message_id: "M1", max_bytes: 0 }), 400, "bad_request");
   await rejects(bad({ chat_id: GROUP, message_id: "M1", max_bytes: 1.5 }), 400, "bad_request");
   await rejects(bad({ chat_id: GROUP, message_id: "M1", max_bytes: 31 * 1024 * 1024 }), 400, "bad_request");
+});
+
+test("sendReaction puts an emoji on a group message, naming who wrote it", async () => {
+  const sock = fakeSock();
+  const result = await sendReaction(sock, { chat_id: GROUP, message_id: "MSG1", emoji: "✅", participant: MEMBER });
+  assert.deepEqual(result, { accepted: true });
+  assert.deepEqual(sock.calls[0], {
+    jid: GROUP,
+    content: { react: { text: "✅", key: { remoteJid: GROUP, id: "MSG1", fromMe: false, participant: MEMBER } } },
+  });
+});
+
+test("sendReaction rejects a bad chat, message id, emoji or participant", async () => {
+  const sock = fakeSock();
+  await rejects(sendReaction(sock, { chat_id: "nope", message_id: "M", emoji: "✅" }), 400, "bad_request");
+  await rejects(sendReaction(sock, { chat_id: GROUP, message_id: "", emoji: "✅" }), 400, "bad_request");
+  await rejects(sendReaction(sock, { chat_id: GROUP, message_id: "M", emoji: "" }), 400, "bad_request");
+  await rejects(sendReaction(sock, { chat_id: GROUP, message_id: "M", emoji: "x".repeat(17) }), 400, "bad_request");
+  await rejects(sendReaction(sock, { chat_id: GROUP, message_id: "M", emoji: "✅", participant: "bad" }), 400, "bad_request");
+  assert.equal(sock.calls.length, 0);
+});
+
+function buttonSock() {
+  const relayed = [];
+  return {
+    relayed,
+    user: { id: "923496447225:7@s.whatsapp.net" },
+    relayMessage: async (jid, message, options) => {
+      relayed.push({ jid, message, options });
+      return options.messageId;
+    },
+  };
+}
+
+const BUTTONS = [
+  { id: "!more", text: "More 5 Files" },
+  { id: "!stop", text: "Stop" },
+];
+
+test("sendButtons relays a quick-reply message with the extra nodes WhatsApp expects", async () => {
+  const sock = buttonSock();
+  const result = await sendButtons(sock, { chat_id: GROUP, text: "MGT201 · 5 files · 8 left", buttons: BUTTONS, footer: "AK" });
+  assert.ok(result.message_id);
+  const { jid, message, options } = sock.relayed[0];
+  assert.equal(jid, GROUP);
+  assert.equal(options.messageId, result.message_id);
+  const interactive = message.viewOnceMessage.message.interactiveMessage;
+  assert.equal(interactive.body.text, "MGT201 · 5 files · 8 left");
+  assert.equal(interactive.footer.text, "AK");
+  const names = interactive.nativeFlowMessage.buttons.map((b) => b.name);
+  assert.deepEqual(names, ["quick_reply", "quick_reply"]);
+  const first = JSON.parse(interactive.nativeFlowMessage.buttons[0].buttonParamsJson);
+  assert.deepEqual(first, { display_text: "More 5 Files", id: "!more" });
+  assert.equal(options.additionalNodes[0].tag, "biz");
+  assert.equal(options.additionalNodes.length, 1); // the extra "bot" node is only for private chats
+});
+
+test("sendButtons adds the private-chat node only outside groups", async () => {
+  const sock = buttonSock();
+  await sendButtons(sock, { chat_id: "923001234567@s.whatsapp.net", text: "hi", buttons: BUTTONS });
+  assert.deepEqual(sock.relayed[0].options.additionalNodes.map((n) => n.tag), ["biz", "bot"]);
+});
+
+test("sendButtons rejects empty text, too many buttons and buttons that are not commands", async () => {
+  const sock = buttonSock();
+  await rejects(sendButtons(sock, { chat_id: GROUP, text: " ", buttons: BUTTONS }), 400, "bad_request");
+  await rejects(sendButtons(sock, { chat_id: GROUP, text: "x", buttons: [] }), 400, "bad_request");
+  await rejects(sendButtons(sock, { chat_id: GROUP, text: "x", buttons: [...BUTTONS, ...BUTTONS] }), 400, "bad_request");
+  await rejects(sendButtons(sock, { chat_id: GROUP, text: "x", buttons: [{ id: "kick", text: "Kick" }] }), 400, "bad_request");
+  await rejects(sendButtons(sock, { chat_id: GROUP, text: "x", buttons: [{ id: "!more", text: "y".repeat(26) }] }), 400, "bad_request");
+  await rejects(sendButtons(sock, { chat_id: GROUP, text: "x", buttons: BUTTONS, footer: "f".repeat(61) }), 400, "bad_request");
+  assert.equal(sock.relayed.length, 0);
+});
+
+
+test("sendDocument sends Word, text, code and unknown formats with a fitting mimetype", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ak-"));
+  const expected = {
+    "notes.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "readme.txt": "text/plain",
+    "main.cpp": "text/plain",
+    "data.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "backup.xyz": "application/octet-stream",
+  };
+  const sock = fakeSock();
+  for (const name of Object.keys(expected)) {
+    await fs.writeFile(path.join(dir, name), "content");
+    await sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, name), file_name: name }, { filesDir: dir, maxBytes: 100 });
+  }
+  assert.deepEqual(
+    sock.calls.map((c) => [c.content.fileName, c.content.mimetype]),
+    Object.entries(expected),
+  );
+});
+
+test("sendDocument accepts a file of up to 60 MB", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ak-"));
+  await fs.writeFile(path.join(dir, "big.pdf"), Buffer.alloc(1024));
+  const sock = fakeSock();
+  const sixtyMb = 60 * 1024 * 1024;
+  const result = await sendDocument(sock, { chat_id: GROUP, file_path: path.join(dir, "big.pdf") }, { filesDir: dir, maxBytes: sixtyMb });
+  assert.equal(result.message_id, "SENT1");
 });

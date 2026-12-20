@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { maskId, normalizeMessage } from "../src/normalize.js";
+import { extractButtonReply, maskId, normalizeMessage } from "../src/normalize.js";
 
 const GROUP = "120363000000000000@g.us";
 const SENDER_LID = "111222333444555@lid";
@@ -198,4 +198,29 @@ test("a plain text message has no media facts", () => {
   assert.equal(event.media_mimetype, undefined);
   assert.equal(event.media_size, undefined);
   assert.equal(event.quoted_message_id, undefined);
+});
+
+test("a tap on a quick-reply button becomes the command text behind it", () => {
+  const tap = groupMsg({
+    message: {
+      interactiveResponseMessage: {
+        nativeFlowResponseMessage: { name: "quick_reply", paramsJson: JSON.stringify({ id: "!more", display_text: "More 5 Files" }) },
+      },
+    },
+  });
+  const event = normalizeMessage(tap);
+  assert.equal(event.text, "!more");
+  assert.equal(event.provider_message_id, "ABC123"); // the tap itself can get the ✅
+});
+
+test("classic and template button taps work too, but only command words are accepted", () => {
+  assert.equal(extractButtonReply({ buttonsResponseMessage: { selectedButtonId: "!stop" } }), "!stop");
+  assert.equal(extractButtonReply({ templateButtonReplyMessage: { selectedId: "!more" } }), "!more");
+  assert.equal(extractButtonReply({ buttonsResponseMessage: { selectedButtonId: "hello" } }), null);
+  assert.equal(extractButtonReply({ buttonsResponseMessage: { selectedButtonId: "!kick @someone" } }), null);
+  assert.equal(
+    extractButtonReply({ interactiveResponseMessage: { nativeFlowResponseMessage: { paramsJson: "not json" } } }),
+    null,
+  );
+  assert.equal(extractButtonReply({ conversation: "hi" }), null);
 });

@@ -5,13 +5,15 @@ Any group where AK is ON can ask for any file: there is no per-group file list.
 
 from pathlib import Path
 
+import pytest
+
 from backend.agent import replies
 from backend.core.pending import PendingSelections
 from backend.services.drive_library import DriveLibrary
-from backend.whatsapp.adapter import AdapterError
+from backend.whatsapp.adapter import AdapterError, Button
 from backend.whatsapp.group_handler import safe_filename
 from tests.fake_drive import FakeDrive
-from tests.helpers import GROUP, STUDENT2_LID, STUDENT2_PN, Stack, group_info
+from tests.helpers import GROUP, STUDENT2_LID, STUDENT2_PN, STUDENT_LID, Stack, group_info
 
 GROUP_B = "120363000000000002@g.us"
 
@@ -28,6 +30,7 @@ def make_stack(tmp_path, connected: bool = True, drive: FakeDrive | None = None)
         stack.router._groups._drive = library
     stack.as_owner("!ak on")
     stack.adapter.sent.clear()
+    stack.adapter.reactions.clear()
     return stack
 
 
@@ -258,14 +261,138 @@ def test_a_second_request_reuses_the_downloaded_copy(tmp_path):
     assert stack.fake_drive.download_calls == 1 and stack.fake_drive.list_calls == 1
 
 
-def test_one_request_sends_at_most_five_files(tmp_path):
+def seven_files(tmp_path) -> Stack:
     drive = FakeDrive(tmp_path)
     for number in range(7):
         drive.add_pdf("handouts", f"hh{number}aaaaaaaaaa", f"CS301 - Part {number}.pdf", [f"p{number}"])
-    stack = make_stack(tmp_path, drive=drive)
+    return make_stack(tmp_path, drive=drive)
+
+
+def test_one_request_sends_at_most_five_files(tmp_path):
+    stack = seven_files(tmp_path)
     stack.send("!handouts CS301")
     assert len(stack.adapter.documents) == 5
-    assert stack.replies[-1] == replies.materials_more(2)
+    assert stack.replies[-1] == replies.materials_progress("CS301", 5, 2)
+
+
+# ---- sending five at a time, with the More / Stop buttons ---------------------------------
+def test_a_batch_is_announced_before_the_files_and_ends_with_two_buttons(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    assert stack.replies[0] == replies.materials_sending(5, 7, "CS301")
+    chat, text, buttons = stack.adapter.button_messages[-1]
+    assert chat == GROUP and text == replies.materials_progress("CS301", 5, 2)
+    assert buttons == [Button("!more", "More 2 Files"), Button("!stop", "Stop")]
+
+
+def test_the_more_button_sends_the_rest_and_then_no_more_buttons(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    stack.send("!more")  # what a tap on the button arrives as
+    assert len(stack.adapter.documents) == 7
+    assert replies.materials_sending(2, 2, "CS301") in stack.replies
+    assert len(stack.adapter.button_messages) == 1  # nothing left: no new buttons
+    assert stack.replies[-1] == replies.materials_done(
+        "111222333444555", "CS301", "Handouts", 7
+    )
+    stack.send("!more")
+    assert stack.replies[-1] == replies.batch_expired()
+    assert len(stack.adapter.documents) == 7
+
+
+def test_stop_forgets_the_rest_of_the_list(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    stack.send("!stop")
+    assert stack.replies[-1] == replies.materials_stopped(5, 2)
+    stack.send("!more")
+    assert stack.replies[-1] == replies.batch_expired()
+    assert len(stack.adapter.documents) == 5
+
+
+def test_plain_more_and_stop_only_work_while_a_list_is_waiting(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("more")
+    stack.send("stop")
+    assert stack.replies == [] and stack.adapter.reactions == []  # just a word in a chat
+    stack.send("!handouts CS301")
+    stack.send("more")
+    assert len(stack.adapter.documents) == 7
+    stack.send("!handouts CS301")
+    stack.send("STOP")
+    assert stack.replies[-1] == replies.materials_stopped(5, 2)
+
+
+def test_only_the_person_who_asked_can_use_the_buttons(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    as_student2(stack, "!more")
+    assert stack.replies[-1] == replies.batch_not_yours()
+    as_student2(stack, "!stop")
+    assert len(stack.adapter.documents) == 5
+    stack.send("!more")  # the person who asked still can
+    assert len(stack.adapter.documents) == 7
+
+
+def test_the_buttons_stop_working_after_fifteen_minutes(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    stack.router._groups._clock = lambda: 10**9
+    stack.send("!more")
+    assert stack.replies[-1] == replies.batch_expired()
+    assert len(stack.adapter.documents) == 5
+
+
+def test_a_new_request_replaces_the_old_list(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    stack.send("!handouts CS301")
+    stack.send("!more")
+    assert len(stack.adapter.documents) == 12  # 5 + 5 + the 2 left of the new list
+    stack.send("!more")
+    assert stack.replies[-1] == replies.batch_expired()
+
+
+def test_without_buttons_the_same_text_goes_out_plainly(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.adapter.buttons_enabled = False  # ADAPTER_ALLOW lacks send_buttons
+    stack.send("!handouts CS301")
+    assert stack.adapter.button_messages == []
+    assert stack.replies[-1] == replies.materials_progress("CS301", 5, 2)
+    assert "!more" in stack.replies[-1]
+    stack.send("!more")  # typing still works
+    assert len(stack.adapter.documents) == 7
+
+
+def test_a_double_tap_never_sends_the_same_files_twice(tmp_path):
+    stack = seven_files(tmp_path)
+    stack.send("!handouts CS301")
+    handler = stack.router._groups
+    batch = next(iter(handler._batches.values()))
+    batch.busy = True  # the first tap is still being served
+    stack.send("!more")
+    assert stack.replies[-1] == replies.batch_busy()
+    assert len(stack.adapter.documents) == 5
+
+
+def test_a_file_request_gets_a_check_mark_and_a_missing_book_a_cross(tmp_path):
+    stack = with_files(tmp_path)
+    found = stack.event("!handouts CS301")
+    stack.router.handle_event(found)
+    missing = stack.event("!handouts XYZ999")
+    stack.router.handle_event(missing)
+    assert (GROUP, found.provider_message_id, "✅") in stack.adapter.reactions
+    assert (GROUP, missing.provider_message_id, "❌") in stack.adapter.reactions
+    assert (GROUP, missing.provider_message_id, "✅") not in stack.adapter.reactions
+
+
+def test_picking_from_the_notes_menu_also_gets_a_check_mark(tmp_path):
+    stack = with_files(tmp_path)
+    stack.send("!notes CS301")
+    pick = stack.event("1")
+    stack.router.handle_event(pick)
+    assert (GROUP, pick.provider_message_id, "✅") in stack.adapter.reactions
+    assert len(stack.adapter.documents) == 1
 
 
 def test_one_person_gets_at_most_three_file_requests_a_minute(tmp_path):
@@ -328,3 +455,124 @@ def test_file_names_are_made_safe():
     assert "/" not in safe_filename("../../etc/passwd") and ".." not in safe_filename("../../etc/passwd")
     assert safe_filename("???") == "file.pdf"
     assert len(safe_filename("x" * 500)) <= 84
+
+# ---- the closing "files shared" message and files of every format ---------------------
+def twelve_files(tmp_path) -> Stack:
+    drive = FakeDrive(tmp_path)
+    for number in range(12):
+        drive.add_pdf("handouts", f"hh{number:02d}aaaaaaaa", f"CS301 - Part {number:02d}.pdf", [f"p{number}"])
+    return make_stack(tmp_path, drive=drive)
+
+
+def test_a_short_list_ends_with_the_shared_message_and_never_shows_buttons(tmp_path):
+    drive = FakeDrive(tmp_path)
+    drive.add_pdf("midterm_files", "m1aaaaaaaaaa", "CS301 - Midterm 2023.pdf", ["a"])
+    drive.add_pdf("midterm_files", "m2aaaaaaaaaa", "CS301 - Midterm 2024.pdf", ["b"])
+    stack = make_stack(tmp_path, drive=drive)
+    stack.send("!midterm CS301")
+    assert len(stack.adapter.documents) == 2
+    assert stack.adapter.button_messages == []
+    done = stack.replies[-1]
+    assert done == replies.materials_done("111222333444555", "CS301", "Midterm Files", 2)
+    assert "Files shared:* 2" in done and "have been shared successfully" in done
+    assert stack.adapter.sent_mentions[-1] == [STUDENT_LID]  # the person who asked is tagged
+
+
+def test_a_long_list_goes_out_in_batches_and_closes_with_the_total(tmp_path):
+    stack = twelve_files(tmp_path)
+    stack.send("!handouts CS301")
+    assert len(stack.adapter.documents) == 5
+    assert stack.adapter.button_messages[-1][1] == replies.materials_progress("CS301", 5, 7)
+    stack.send("!more")
+    assert len(stack.adapter.documents) == 10
+    assert stack.adapter.button_messages[-1][1] == replies.materials_progress("CS301", 5, 2)
+    assert stack.adapter.button_messages[-1][2][0].text == "More 2 Files"
+    stack.send("!more")
+    assert len(stack.adapter.documents) == 12
+    assert len(stack.adapter.button_messages) == 2  # no buttons after the last batch
+    assert stack.replies[-1] == replies.materials_done("111222333444555", "CS301", "Handouts", 12)
+
+
+def test_exactly_five_files_also_end_with_the_shared_message(tmp_path):
+    drive = FakeDrive(tmp_path)
+    for number in range(5):
+        drive.add_pdf("handouts", f"hh{number}aaaaaaaaaa", f"CS301 - Part {number}.pdf", [f"p{number}"])
+    stack = make_stack(tmp_path, drive=drive)
+    stack.send("!handouts CS301")
+    assert stack.adapter.button_messages == []
+    assert stack.replies[-1] == replies.materials_done("111222333444555", "CS301", "Handouts", 5)
+
+
+def test_a_failed_send_does_not_claim_everything_was_shared(tmp_path):
+    stack = with_files(tmp_path)
+    stack.adapter.fail = True
+    stack.send("!handouts CS301")
+    assert all("FILES SHARED" not in text for text in stack.replies)
+
+
+def test_word_text_and_code_files_are_shared_with_their_own_names(tmp_path):
+    drive = FakeDrive(tmp_path)
+    drive.add_pdf("handouts", "h1aaaaaaaaaa", "CS301 - Lecture.pdf", ["x"])
+    drive.add_other("handouts", "w1aaaaaaaaaa", "CS301 - Notes.docx", b"PK-word")
+    drive.add_other("handouts", "t1aaaaaaaaaa", "CS301 - Readme.txt", b"read me")
+    drive.add_other("handouts", "c1aaaaaaaaaa", "CS301 - Sorting (C++).cpp", b"int main() {}")
+    stack = make_stack(tmp_path, drive=drive)
+    stack.send("!handouts CS301")
+    assert sent_names(stack) == [  # sorted by name
+        "CS301 - Lecture.pdf",
+        "CS301 - Notes.docx",
+        "CS301 - Readme.txt",
+        "CS301 - Sorting (C++).cpp",
+    ]
+    for _chat, path, name in stack.adapter.documents:
+        assert Path(path).suffix == Path(name).suffix  # the stored copy keeps the extension
+    assert replies.materials_done("111222333444555", "CS301", "Handouts", 4) == stack.replies[-1]
+
+
+def test_safe_filename_keeps_the_extension_and_common_name_characters():
+    assert safe_filename("Sorting (C++)", ".cpp") == "Sorting (C++).cpp"
+    assert safe_filename("Notes", ".docx") == "Notes.docx"
+    assert safe_filename("../../etc/passwd", ".txt").endswith(".txt")
+
+
+# ---- every command searches the whole folder tree of its category ---------------------------
+@pytest.mark.parametrize(
+    ("command", "category", "label"),
+    [
+        ("!handouts", "handouts", "Handouts"),
+        ("!midterm", "midterm_files", "Midterm Files"),
+        ("!finalterm", "final_term_files", "Final Term Files"),
+        ("!assignments", "assignments", "Assignments"),
+    ],
+)
+def test_each_command_finds_files_buried_in_nested_folders(tmp_path, command, category, label):
+    drive = FakeDrive(tmp_path)
+    course = drive.add_folder(category, "nestedCourse0001", "ACC311 - Financial Accounting")
+    drive.add_pdf(course, "nestedFileA0001", "Midterm 2023.pdf", ["a"])  # the folder names the course
+    fall = drive.add_folder(course, "nestedFall00001", "Fall 2024")
+    archive = drive.add_folder(fall, "nestedArchive001", "Archive")
+    drive.add_pdf(archive, "nestedFileB0001", "Past Paper.pdf", ["b"])
+    drive.add_pdf(category, "nestedFileC0001", "ACC311 - Direct.pdf", ["c"])
+    drive.add_pdf(category, "nestedFileD0001", "ACC312 - Other course.pdf", ["d"])  # not ACC311
+    other = drive.add_folder(category, "nestedOther0001", "ACC312 - Other")
+    drive.add_pdf(other, "nestedFileE0001", "Notes.pdf", ["e"])  # not ACC311 either
+    stack = make_stack(tmp_path, drive=drive)
+    stack.send(f"{command} ACC311")
+    assert sent_names(stack) == ["ACC311 - Direct.pdf", "Midterm 2023.pdf", "Past Paper.pdf"]
+    assert stack.replies[-1] == replies.materials_done("111222333444555", "ACC311", label, 3)
+    assert [r[2] for r in stack.adapter.reactions] == ["✅"]  # the request got its check mark
+
+
+def test_nested_files_are_sent_five_at_a_time_like_any_others(tmp_path):
+    drive = FakeDrive(tmp_path)
+    course = drive.add_folder("midterm_files", "batchCourse0001", "ACC311")
+    folder = course
+    for number in range(8):  # eight files, each one folder deeper
+        folder = drive.add_folder(folder, f"batchLevel{number:05d}", f"Level {number}")
+        drive.add_pdf(folder, f"batchFile{number:06d}", f"Paper {number}.pdf", [f"p{number}"])
+    stack = make_stack(tmp_path, drive=drive)
+    stack.send("!midterm ACC311")
+    assert len(stack.adapter.documents) == 5
+    assert stack.replies[0] == replies.materials_sending(5, 8, "ACC311")
+    stack.send("!more")
+    assert len(stack.adapter.documents) == 8

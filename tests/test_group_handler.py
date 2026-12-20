@@ -1,12 +1,13 @@
 from backend.agent.replies import ONLY_ADMINS, ONLY_OWNER
 from backend.services import group_service
 from backend.whatsapp.adapter import AdapterError
-from backend.whatsapp.group_handler import WARNING_LIMIT, parse_command
+from backend.whatsapp.group_handler import GROUPSTATUS_WARNING_LIMIT, parse_command
 from tests.helpers import (
     ADMIN_LID,
     BOT_LID,
     GROUP,
     OWNER_LID,
+    OWNER_PN,
     STUDENT2_LID,
     STUDENT2_PN,
     STUDENT_LID,
@@ -167,17 +168,37 @@ def test_gifs_are_treated_like_stickers():
     assert stack.adapter.deleted[0][1] == "GIF1"
 
 
-def test_group_status_posts_still_stop_at_three_warnings_without_removing_anyone():
+def test_group_status_second_warning_removes_the_member():
     stack = Stack()
     enable(stack)
     stack.as_admin("!groupstatus on")
     stack.adapter.sent.clear()
-    for _ in range(WARNING_LIMIT):
+    for _ in range(GROUPSTATUS_WARNING_LIMIT):
         group_status(stack)
-    assert len(stack.adapter.deleted) == 3
-    assert "Warning 3/3" in stack.replies[2]
-    assert "Admins, you can decide" in stack.replies[3]
-    assert stack.adapter.removed == []  # only the sticker rule removes people
+    assert len(stack.adapter.deleted) == 2
+    assert "Warning 1/2" in stack.replies[0]
+    assert "Warning 2/2" in stack.replies[1]
+    assert "has been removed from the group after 2 warnings" in stack.replies[2]
+    assert "posting group status" in stack.replies[2]
+    assert len(stack.adapter.removed) == 1
+
+
+def test_sticker_warnings_do_not_count_towards_the_group_status_kick():
+    from backend.database import session_scope
+
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.as_admin("!groupstatus on")
+    for _ in range(4):
+        stack.sticker()  # 4 sticker warnings: still below the sticker limit of 5
+    group_status(stack)  # the 1st group status warning: nobody is removed
+    assert stack.adapter.removed == []
+    with session_scope(stack.sessions) as session:
+        assert (
+            group_service.get_warnings(session, GROUP, "923001234567", "groupstatus")
+            == 1
+        )
+    assert warnings_of(stack) == 4  # the sticker count is untouched
 
 
 def test_admins_and_the_owner_may_send_stickers():
@@ -553,7 +574,7 @@ def test_group_status_on_deletes_the_post_and_warns_the_member():
     assert stack.adapter.deleted == [(GROUP, "GS2", STUDENT_LID)]
     assert (
         "Group status posts are not allowed" in stack.replies[0]
-        and "1/3" in stack.replies[0]
+        and "1/2" in stack.replies[0]
     )
 
 
@@ -603,6 +624,9 @@ def test_status_shows_both_rules_and_help_lists_every_command():
         "!groupstatus",
         "!sticker",
         "!resetwarn",
+        "!warn",
+        "!showwarn",
+        "!showallwarn",
         "!status",
     ):
         assert word in stack.replies[1], word
@@ -627,3 +651,152 @@ def test_a_busy_admin_always_gets_an_answer_but_members_are_still_limited():
     for _ in range(9):
         stack.send("!help")  # a member spamming !help
     assert len(stack.replies) - 8 <= 5
+
+# ---- !warn, !showwarn, !showallwarn ---------------------------------------------------
+def warn_count(stack: Stack, kind: str, user: str = "923001234567") -> int:
+    from backend.database import session_scope
+
+    with session_scope(stack.sessions) as session:
+        return group_service.get_warnings(session, GROUP, user, kind)
+
+
+def test_warn_gives_a_warning_and_the_third_removes_the_member():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!warn", mentioned_ids=[STUDENT_LID])
+    assert warn_count(stack, "warn") == 1
+    assert "Warning 1/3" in stack.replies[-1]
+    stack.as_admin("!warn", mentioned_ids=[STUDENT_LID])
+    assert "Warning 2/3" in stack.replies[-1]
+    assert stack.adapter.removed == []
+    stack.as_admin("!warn", mentioned_ids=[STUDENT_LID])
+    assert "Warning 3/3" in stack.replies[-2]
+    assert "removed from the group after 3 warnings" in stack.replies[-1]
+    assert len(stack.adapter.removed) == 1
+    assert stack.adapter.removed[0][1] == STUDENT_LID  # the warned member, not the admin
+    assert warn_count(stack, "warn") == 0  # a fresh start
+
+
+def test_warn_works_on_a_replied_to_message_and_needs_a_target():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!warn")
+    assert "Mention the member" in stack.replies[-1]
+    stack.as_admin("!warn", quoted_sender_id=STUDENT_PN)
+    assert warn_count(stack, "warn") == 1
+
+
+def test_a_member_cannot_warn():
+    stack = Stack()
+    enable(stack)
+    stack.send("!warn", mentioned_ids=[STUDENT2_LID])
+    assert stack.replies == [ONLY_ADMINS]
+
+
+def test_warn_never_touches_admins_the_owner_or_the_bot():
+    stack = Stack()
+    enable(stack)
+    for target in (ADMIN_LID, OWNER_LID, BOT_LID):
+        stack.as_admin("!warn", mentioned_ids=[target])
+        assert "cannot warn" in stack.replies[-1]
+    assert stack.adapter.removed == []
+
+
+def test_warn_counts_separately_from_stickers_and_status():
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.sticker()
+    stack.sticker()
+    stack.as_admin("!warn", mentioned_ids=[STUDENT_LID])
+    assert warnings_of(stack) == 2  # sticker count untouched
+    assert warn_count(stack, "warn") == 1
+
+
+def test_showwarn_lists_sticker_status_and_admin_warnings():
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.as_admin("!groupstatus on")
+    stack.sticker()
+    group_status(stack)
+    stack.as_admin("!warn", mentioned_ids=[STUDENT_LID])
+    stack.as_admin("!showwarn", mentioned_ids=[STUDENT_LID])
+    text = stack.replies[-1]
+    assert "Stickers / GIFs: *1/5*" in text
+    assert "Group status posts: *1/2*" in text
+    assert "Admin warnings (!warn): *1/3*" in text
+    assert "*Total:* 3" in text
+
+
+def test_showwarn_for_a_clean_member_and_for_non_admins():
+    stack = Stack()
+    enable(stack)
+    stack.as_admin("!showwarn", mentioned_ids=[STUDENT_LID])
+    assert "has no warnings" in stack.replies[-1]
+    stack.as_admin("!showwarn")
+    assert "Mention the member" in stack.replies[-1]
+    stack.send("!showwarn", mentioned_ids=[STUDENT_LID])
+    assert stack.replies[-1] == ONLY_ADMINS
+
+
+def test_showallwarn_lists_every_warned_member_most_warnings_first():
+    stack = Stack()
+    enable(stack, sticker=True)
+    stack.as_admin("!showallwarn")
+    assert "Nobody has any warnings" in stack.replies[-1]
+    stack.as_admin("!warn", mentioned_ids=[STUDENT2_LID])
+    stack.sticker()
+    stack.sticker()
+    stack.as_admin("!showallwarn")
+    text = stack.replies[-1]
+    assert text.index("111222333444555") < text.index("999000111222")
+    assert "Stickers / GIFs: 2" in text and "Admin warnings (!warn): 1" in text
+    stack.send("!showallwarn")
+    assert stack.replies[-1] == ONLY_ADMINS
+
+
+# ---- reactions: ✅ on every command AK accepts, ❌ on one it refuses ----------------------
+def test_every_accepted_command_gets_a_check_mark():
+    stack = Stack()
+    owner_on = stack.event("!ak on", sender_id=OWNER_PN, sender_alt_id=None, raw_participant=None)
+    stack.router.handle_event(owner_on)
+    assert stack.adapter.reactions == [(GROUP, owner_on.provider_message_id, "✅")]
+    for text in ("!help", "!status"):
+        event = stack.event(text)
+        stack.router.handle_event(event)
+        assert stack.adapter.reactions[-1] == (GROUP, event.provider_message_id, "✅")
+
+
+def test_a_command_that_is_refused_gets_a_cross_instead():
+    stack = Stack()
+    enable(stack)
+    stack.adapter.reactions.clear()
+    not_allowed = stack.event("!kick", mentioned_ids=[STUDENT2_LID])  # a member cannot kick
+    stack.router.handle_event(not_allowed)
+    stack.as_admin("!resetwarn")  # an admin, but nobody is named
+    stack.as_admin("!sticker maybe")  # wrong usage
+    assert stack.adapter.reactions[0] == (GROUP, not_allowed.provider_message_id, "❌")
+    assert [r[2] for r in stack.adapter.reactions] == ["❌", "❌", "❌"]
+
+
+def test_no_reaction_for_ordinary_messages_unknown_commands_or_a_silent_group():
+    stack = Stack()
+    stack.send("!help")  # AK is still OFF in this group
+    assert stack.adapter.reactions == []
+    enable(stack)
+    stack.adapter.reactions.clear()  # the ✅ on the owner's "!ak on"
+    stack.send("hello everyone")
+    stack.send("!nonsense")
+    stack.sticker()
+    assert stack.adapter.reactions == []
+
+
+def test_a_failing_reaction_never_stops_the_command():
+    stack = Stack()
+    enable(stack)
+
+    def broken(*args, **kwargs):
+        raise AdapterError("adapter said 403: action_disabled")
+
+    stack.adapter.react = broken
+    stack.send("!help")
+    assert "!help" in stack.replies[-1]

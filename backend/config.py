@@ -33,7 +33,8 @@ class Settings(BaseSettings):
     uploads_dir: str = "storage/uploads"
     chroma_path: str = "storage/chroma"
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
-    max_pdf_mb: int = 20
+    max_pdf_mb: int = 20  # the biggest PDF AK reads, to answer questions from it
+    max_send_mb: int = 60  # the biggest file of any format AK downloads from Drive and sends
     max_pdf_pages: int = 300
     # Questions and answers (Day 5)
     groq_model: str = "openai/gpt-oss-20b"

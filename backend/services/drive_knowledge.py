@@ -81,7 +81,7 @@ class DriveKnowledge:
         """The PDFs of this book in the folders we answer from. May raise DriveError."""
         docs: dict[str, DriveDoc] = {}
         for category in ASK_CATEGORIES:
-            for file in self._library.find(category, book_code):
+            for file in self._library.find(category, book_code, pdf_only=True):
                 docs.setdefault(file.id, DriveDoc(file, category, drive_material_id(file)))
         return sorted(docs.values(), key=lambda d: d.file.name.lower())
 

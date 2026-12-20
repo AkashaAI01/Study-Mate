@@ -10,7 +10,7 @@ Safety rules built into this file:
 * The service-account JSON key and the API key are never printed or logged.
 * Access is read-only: this code cannot create, change or delete anything in Drive.
 * Folder IDs are checked against a strict pattern before they go into a Drive query.
-* Downloads must be real PDFs and are capped in size.
+* Downloads are capped in size, and a file named .pdf must really be a PDF.
 """
 
 import logging
@@ -26,12 +26,34 @@ from backend.materials.categories import DRIVE_PATHS, MATERIAL_TYPES
 # httpx logs the full URL of every request at INFO level. In API-key mode the key is part
 # of that URL, so keep those lines out of the logs.
 logging.getLogger("httpx").setLevel(logging.WARNING)
+logger = logging.getLogger(__name__)
 
 DRIVE_API = "https://www.googleapis.com/drive/v3"
 SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 FOLDER_MIME = "application/vnd.google-apps.folder"
+PDF_MIME = "application/pdf"
+GOOGLE_APPS_PREFIX = "application/vnd.google-apps."
+# Google's own Docs, Sheets and Slides have no file to download: they are exported as the
+# matching Microsoft Office file. Every other Google-only type (forms, maps, ...) is skipped.
+GOOGLE_EXPORTS = {
+    "application/vnd.google-apps.document": (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".docx",
+    ),
+    "application/vnd.google-apps.spreadsheet": (
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ".xlsx",
+    ),
+    "application/vnd.google-apps.presentation": (
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        ".pptx",
+    ),
+}
 FOLDER_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{10,100}")
-MAX_LIST_PAGES = 20
+MAX_LIST_PAGES = 50  # pages of one search; a page holds up to PAGE_SIZE items
+PAGE_SIZE = "1000"  # the most Drive allows per page
+PARENTS_PER_QUERY = 40  # folders searched by one request (keeps the query short)
+MAX_FOLDERS_PER_SEARCH = 3000  # a safety net against a runaway tree; real trees are far smaller
 
 # Optional: a setting that holds the Drive folder ID of ONE category directly.
 # If it is empty, the folder is found by name inside the root folder
@@ -55,6 +77,22 @@ class DriveFile:
     name: str
     size: int | None = None
     modified: str | None = None  # Drive's "modifiedTime": changes when the file is replaced
+    mime_type: str | None = None  # Drive's "mimeType" (a Google Doc is exported, see above)
+    folders: tuple[str, ...] = ()  # names of the folders it sits in, from the category folder down
+
+    @property
+    def is_pdf(self) -> bool:
+        return self.mime_type == PDF_MIME or self.name.lower().endswith(".pdf")
+
+
+_EXTENSION = re.compile(r"\.[a-z0-9]{1,10}")
+
+
+def file_extension(name: str) -> str:
+    """The extension of a file name, lowercase and made safe: '.docx', '.cpp', '.pdf'.
+    A name without a usable extension gets '.bin'."""
+    suffix = Path(name.strip()).suffix.lower()
+    return suffix if _EXTENSION.fullmatch(suffix) else ".bin"
 
 
 _FOLDER_URL = re.compile(r"/folders/([A-Za-z0-9_-]+)")
@@ -174,6 +212,9 @@ class DriveClient:
         if token_provider is None and not api_key:
             raise DriveError("No Drive credentials: give a service account or an API key.")
         self._folders = dict(folder_ids)
+        # category -> {folder id: names from the category folder down} of every folder found
+        # under it, so the next search asks about all of them at once instead of level by level
+        self._known_folders: dict[str, dict[str, tuple[str, ...]]] = {}
         self._root = root_folder_id
         self._token = token_provider
         self._api_key = api_key
@@ -260,15 +301,94 @@ class DriveClient:
     # -- public API ------------------------------------------------------
     def list_pdfs(self, category: str) -> list[DriveFile]:
         """The PDFs directly inside this category's folder."""
-        folder_id = self._folder(category)
-        query = f"'{folder_id}' in parents and mimeType='application/pdf' and trashed=false"
+        return [file for file in self.list_files(category) if file.is_pdf]
+
+    def list_files(self, category: str) -> list[DriveFile]:
+        """Every file anywhere under this category's folder, whatever its format and however
+        deeply it is buried: files directly inside it, inside course folders, inside folders
+        inside those, and so on. It never looks outside the category folder.
+
+        Google Docs, Sheets and Slides are listed as the Office file they are exported to;
+        folders, shortcuts and other Google-only items are not files. A file that appears in
+        several places (same ID, or the same content) is listed once. Each file knows the
+        names of the folders it sits in (`DriveFile.folders`).
+
+        Folders are searched in groups of PARENTS_PER_QUERY per request, and the folders
+        found last time are all asked about in the first request, so a repeat search takes
+        one request instead of one per level of nesting."""
+        root = self._folder(category)
+        pending = [root] + [folder for folder in self._known_folders.get(category, {})]
+        queried: set[str] = set()
+        subfolders: dict[str, list[tuple[str, str]]] = {}  # folder -> [(sub-folder id, name)]
+        found: dict[str, list[dict]] = {}  # folder -> the raw file items directly in it
+        while pending:
+            wave = [
+                folder
+                for folder in dict.fromkeys(pending)  # repeated IDs are searched once
+                if folder not in queried and FOLDER_ID_PATTERN.fullmatch(folder)
+            ]
+            pending = []
+            room = MAX_FOLDERS_PER_SEARCH - len(queried)
+            if len(wave) > room:
+                logger.warning(
+                    "drive: %s has more than %d folders; the rest wait for the next search",
+                    category,
+                    MAX_FOLDERS_PER_SEARCH,
+                )
+                wave = wave[: max(room, 0)]
+            for start in range(0, len(wave), PARENTS_PER_QUERY):
+                group = wave[start : start + PARENTS_PER_QUERY]
+                queried.update(group)
+                for item, parent in self._children_of(group):
+                    if item.get("mimeType") == FOLDER_MIME:
+                        subfolders.setdefault(parent, []).append((item["id"], item["name"]))
+                        pending.append(item["id"])
+                    else:
+                        found.setdefault(parent, []).append(item)
+
+        # Only what can be reached from the category folder counts. (A folder known from an
+        # earlier search that was deleted or moved away is left out here, along with its files.)
+        paths: dict[str, tuple[str, ...]] = {root: ()}
+        order = [root]
+        for folder in order:
+            for sub_id, sub_name in subfolders.get(folder, []):
+                if sub_id not in paths:
+                    paths[sub_id] = paths[folder] + (sub_name,)
+                    order.append(sub_id)
+        self._known_folders[category] = paths
+
         files: list[DriveFile] = []
+        seen_ids: set[str] = set()
+        seen_content: set[str] = set()
+        for folder in order:
+            for item in found.get(folder, []):
+                file = self._as_drive_file(item, paths[folder])
+                if file is None or file.id in seen_ids:
+                    continue
+                checksum = item.get("md5Checksum")
+                if checksum and checksum in seen_content:
+                    continue  # the same file copied into another folder
+                seen_ids.add(file.id)
+                if checksum:
+                    seen_content.add(checksum)
+                files.append(file)
+        return files
+
+    def _children_of(self, folder_ids: list[str]):
+        """Everything directly inside these folders (files and sub-folders), page after page:
+        yields (raw item, id of the folder it is in)."""
+        wanted = set(folder_ids)
+        parents = " or ".join(f"'{folder}' in parents" for folder in folder_ids)
+        query = f"({parents}) and trashed=false"
         page_token = None
         for _ in range(MAX_LIST_PAGES):
             params = {
                 "q": query,
-                "fields": "nextPageToken, files(id, name, size, modifiedTime)",
-                "pageSize": "100",
+                "fields": (
+                    "nextPageToken, files(id, name, size, modifiedTime, mimeType, "
+                    "md5Checksum, parents)"
+                ),
+                "pageSize": PAGE_SIZE,
                 "orderBy": "name",
                 "supportsAllDrives": "true",
                 "includeItemsFromAllDrives": "true",
@@ -277,12 +397,28 @@ class DriveClient:
                 params["pageToken"] = page_token
             data = self._get_json(f"{DRIVE_API}/files", params)
             for item in data.get("files", []):
-                size = int(item["size"]) if str(item.get("size", "")).isdigit() else None
-                files.append(DriveFile(item["id"], item["name"], size, item.get("modifiedTime")))
+                parent = next((p for p in item.get("parents", []) if p in wanted), None)
+                if parent is not None:
+                    yield item, parent
             page_token = data.get("nextPageToken")
             if not page_token:
-                break
-        return files
+                return
+        logger.warning("drive: stopped after %d pages of one search", MAX_LIST_PAGES)
+
+    @staticmethod
+    def _as_drive_file(item: dict, folders: tuple[str, ...]) -> DriveFile | None:
+        """A listed item as a DriveFile, or None if there is nothing to send (a shortcut, a
+        Google Form, ...). A Google Doc, Sheet or Slide gets the extension it is exported as."""
+        mime = item.get("mimeType")
+        name = item["name"]
+        if mime and mime.startswith(GOOGLE_APPS_PREFIX):
+            if mime not in GOOGLE_EXPORTS:
+                return None
+            extension = GOOGLE_EXPORTS[mime][1]
+            if not name.lower().endswith(extension):
+                name += extension
+        size = int(item["size"]) if str(item.get("size", "")).isdigit() else None
+        return DriveFile(item["id"], name, size, item.get("modifiedTime"), mime, folders)
 
     def check_folders(self) -> dict[str, str]:
         """Prove every category folder can be found and is a FOLDER. Returns {category: name}."""
@@ -299,18 +435,25 @@ class DriveClient:
         return names
 
     def download(self, file: DriveFile, destination: Path, max_bytes: int) -> Path:
-        """Download one PDF to `destination`. Raises DriveError (and leaves no partial file)
-        if it is too large, the download fails, or the bytes are not a PDF."""
+        """Download one file to `destination` (a Google Doc, Sheet or Slide is exported as
+        Word, Excel or PowerPoint). Raises DriveError, and leaves no partial file, if it is
+        too large or the download fails, or if a file called .pdf is not really a PDF."""
         if not FOLDER_ID_PATTERN.fullmatch(file.id):
             raise DriveError("The Drive file ID is not valid.")
         if file.size is not None and file.size > max_bytes:
             raise DriveError(f"'{file.name}' is larger than the allowed size.")
         destination.parent.mkdir(parents=True, exist_ok=True)
         partial = destination.with_suffix(destination.suffix + ".part")
-        headers, params = self._auth({"alt": "media", "supportsAllDrives": "true"})
+        if file.mime_type in GOOGLE_EXPORTS:
+            url = f"{DRIVE_API}/files/{file.id}/export"
+            wanted = {"mimeType": GOOGLE_EXPORTS[file.mime_type][0]}
+        else:
+            url = f"{DRIVE_API}/files/{file.id}"
+            wanted = {"alt": "media", "supportsAllDrives": "true"}
+        headers, params = self._auth(wanted)
         try:
             with self._http.stream(
-                "GET", f"{DRIVE_API}/files/{file.id}", params=params, headers=headers
+                "GET", url, params=params, headers=headers
             ) as response:
                 if response.status_code != 200:
                     response.read()
@@ -322,9 +465,10 @@ class DriveClient:
                         if written > max_bytes:
                             raise DriveError(f"'{file.name}' is larger than the allowed size.")
                         handle.write(block)
-            with partial.open("rb") as handle:
-                if handle.read(5) != b"%PDF-":
-                    raise DriveError(f"'{file.name}' is not a valid PDF.")
+            if destination.suffix.lower() == ".pdf":
+                with partial.open("rb") as handle:
+                    if handle.read(5) != b"%PDF-":
+                        raise DriveError(f"'{file.name}' is not a valid PDF.")
             partial.replace(destination)
             return destination
         except httpx.HTTPError as err:

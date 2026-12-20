@@ -1,7 +1,10 @@
 import logging
 import re
+import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -21,22 +24,27 @@ from backend.core.permissions import AdminChecker, is_owner
 from backend.core.rate_limit import SlidingWindowLimiter
 from backend.database import session_scope
 from backend.materials.categories import CATEGORY_LABELS, MENU_CHOICES
-from backend.materials.drive import DriveError
+from backend.materials.drive import DriveError, file_extension
 from backend.services import group_service, group_timer, material_service
 from backend.services.ai_assistant import AIAssistant, is_addressed_to_ak
 from backend.services.drive_knowledge import DriveKnowledge, IndexReport
 from backend.services.drive_library import DriveLibrary
 from backend.services.material_service import MaterialInfo
 from backend.services.personalized import is_personal_instruction
-from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
+from backend.whatsapp.adapter import AdapterError, Button, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent, jid_user
 
 logger = logging.getLogger(__name__)
 
-WARNING_LIMIT = 3  # group status posts: warn only
 STICKER_WARNING_LIMIT = 5  # stickers and GIFs: the 5th warning removes the member
-RULE_LIMITS = {"sticker": STICKER_WARNING_LIMIT, "groupstatus": WARNING_LIMIT}
-AUTO_KICK_RULES = {"sticker"}  # rules whose limit removes the member
+GROUPSTATUS_WARNING_LIMIT = 2  # group status posts: the 2nd warning removes the member
+MANUAL_WARNING_LIMIT = 3  # !warn from an admin: the 3rd warning removes the member
+RULE_LIMITS = {
+    "sticker": STICKER_WARNING_LIMIT,
+    "groupstatus": GROUPSTATUS_WARNING_LIMIT,
+    "warn": MANUAL_WARNING_LIMIT,
+}
+AUTO_KICK_RULES = {"sticker", "groupstatus", "warn"}  # limits that remove the member
 MAX_ANNOUNCEMENT_CHARS = (
     3900  # the adapter allows 4000 characters including the heading
 )
@@ -49,7 +57,30 @@ ASK_PER_USER_PER_MINUTE = 3
 ASK_PER_GROUP_PER_MINUTE = 10
 FILES_PER_USER_PER_MINUTE = 3
 CHAT_PER_USER_PER_MINUTE = 6
-MAX_FILES_PER_REQUEST = 5  # one request never floods the group with files
+MAX_FILES_PER_REQUEST = 5  # one batch never floods the group with files
+BATCH_TTL_SECONDS = 15 * 60  # how long the More / Stop buttons keep working
+MAX_OPEN_BATCHES = 500  # file lists remembered at once (oldest are forgotten first)
+REACT_OK = "✅"  # a command AK accepted
+REACT_REFUSED = "❌"  # a command AK could not carry out (not allowed, wrong usage, ...)
+
+# How the current message turned out, so handle() can react to it: "refused", "later"
+# (the slow part reacts by itself, once it knows) or None. A ContextVar, so messages
+# handled at the same moment in different threads never mix.
+_OUTCOME: ContextVar[str | None] = ContextVar("group_outcome", default=None)
+
+
+@dataclass
+class FileBatch:
+    """The files one person asked for, waiting to be sent five at a time."""
+
+    chat_id: str
+    actor: str
+    book_code: str
+    files: list
+    sent: int = 0
+    expires_at: float = 0.0
+    busy: bool = False
+    label: str = field(default="")
 
 # Which setting column each rule uses, how its warning is worded, and its label.
 RULES = {
@@ -114,10 +145,11 @@ def rest_of_command(text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
-def safe_filename(title: str) -> str:
-    cleaned = re.sub(r"[^\w .-]", "", title, flags=re.UNICODE)
+def safe_filename(title: str, extension: str = ".pdf") -> str:
+    """A safe name for the file as WhatsApp shows it: `title` cleaned, plus its extension."""
+    cleaned = re.sub(r"[^\w .+()&-]", "", title, flags=re.UNICODE)
     cleaned = re.sub(r"\.{2,}", ".", cleaned).strip(" .")[:80] or "file"
-    return f"{cleaned}.pdf"
+    return f"{cleaned}{extension}"
 
 
 def split_book_code(text: str) -> tuple[str | None, str]:
@@ -178,6 +210,9 @@ class GroupHandler:
         )
         self._tagall_limiter = SlidingWindowLimiter(1, TAGALL_COOLDOWN_SECONDS)
         self._now = group_timer.local_now  # tests replace this clock
+        self._clock = time.monotonic  # for the More / Stop buttons; tests replace it
+        self._batches: dict[tuple[str, str], FileBatch] = {}
+        self._batch_lock = threading.Lock()
 
     # -- small helpers ------------------------------------------------
     @property
@@ -211,6 +246,36 @@ class GroupHandler:
     ) -> None:
         """Answer a command that an admin (or the owner) was allowed to give."""
         self._say(event, text, mentions, notice=True)
+
+    def _refuse(
+        self,
+        event: IncomingEvent,
+        text: str,
+        mentions: list[str] | None = None,
+        *,
+        notice: bool = False,
+    ) -> None:
+        """Answer a command AK could not carry out (not allowed, wrong usage, ...).
+        The command message then gets a ❌ instead of a ✅."""
+        _OUTCOME.set("refused")
+        self._say(event, text, mentions, notice=notice)
+
+    def _refuse_ack(
+        self, event: IncomingEvent, text: str, mentions: list[str] | None = None
+    ) -> None:
+        self._refuse(event, text, mentions, notice=True)
+
+    def _react(self, event: IncomingEvent, emoji: str) -> None:
+        """Put an emoji on the member's message (the ✅ the screenshots show). It is
+        only a signal, so a failure is logged and never stops the command."""
+        if not event.provider_message_id:
+            return
+        try:
+            self._adapter.react(
+                event.chat_id, event.provider_message_id, emoji, event.raw_participant
+            )
+        except AdapterError as err:
+            logger.warning("group: could not react: %s", err)
 
     @staticmethod
     def _sender_ids(event: IncomingEvent) -> list[str | None]:
@@ -247,7 +312,13 @@ class GroupHandler:
         if bots & {jid_user(i) for i in self._sender_ids(event)}:
             return  # loop prevention: never react to our own messages
         command = parse_command(text, self._name)
+        if command is None and text.lower() in {"more", "stop"} and self._has_batch(event):
+            # "type more": only for someone whose file list is waiting, so the ordinary
+            # word "more" in a chat is never mistaken for a command.
+            command = Command(text.lower())
 
+        _OUTCOME.set(None)
+        acted = False  # AK recognised the command and the group has AK switched on
         deferred: Deferred = None
         with session_scope(self._sessions) as session:
             setting = group_service.get_setting(session, event.chat_id)
@@ -271,6 +342,8 @@ class GroupHandler:
                 )
 
             if command and command.name == "ak":
+                # only a real on / off request gets an emoji ("!ak" alone does nothing)
+                acted = bool(command.args) and command.args[0] in ON_WORDS | OFF_WORDS
                 self._power(event, command, session)
             elif not setting.bot_enabled:
                 pass  # deny by default: stay silent in groups where AK is off
@@ -289,6 +362,9 @@ class GroupHandler:
                     "sticker": self._rule_switch,
                     "groupstatus": self._rule_switch,
                     "resetwarn": self._resetwarn,
+                    "warn": self._warn,
+                    "showwarn": self._showwarn,
+                    "showallwarn": self._showallwarn,
                     "kick": self._kick,
                     "add": self._add,
                     "open": self._open_close,
@@ -303,9 +379,17 @@ class GroupHandler:
                     "finalterm": self._material_command,
                     "assignments": self._material_command,
                     "assignment": self._material_command,
+                    "more": self._more,
+                    "stop": self._stop,
                 }.get(command.name)
                 if handler:
+                    acted = True
                     deferred = handler(event, command, session)
+        # Every command AK understood gets an emoji on the member's message: ✅ when it
+        # worked, ❌ when it was refused. (File requests react by themselves, once the
+        # library has answered, so a missing book never gets a ✅.)
+        if acted and _OUTCOME.get() != "later":
+            self._react(event, REACT_REFUSED if _OUTCOME.get() == "refused" else REACT_OK)
         # Slow work (the AI model, sending files) runs after the database session is closed,
         # so the database is never kept busy while we wait for the network.
         if deferred:
@@ -317,7 +401,7 @@ class GroupHandler:
         if action not in ON_WORDS | OFF_WORDS:
             return
         if not self._is_owner(event):
-            self._say(event, replies.ONLY_OWNER)
+            self._refuse(event, replies.ONLY_OWNER)
             return
         setting = group_service.get_setting(session, event.chat_id)
         turning_on = action in ON_WORDS
@@ -338,7 +422,7 @@ class GroupHandler:
 
     def _ask_switch(self, event: IncomingEvent, action: str, session: Session) -> None:
         if not self._is_owner(event):
-            self._say(event, replies.ONLY_OWNER)
+            self._refuse(event, replies.ONLY_OWNER)
             return
         setting = group_service.get_setting(session, event.chat_id)
         turning_on = action in ON_WORDS
@@ -379,10 +463,10 @@ class GroupHandler:
         column, noun, label = RULES[command.name]
         action = command.args[0] if command.args else ""
         if action not in {"on", "off"}:
-            self._say(event, replies.rule_usage(command.name))
+            self._refuse(event, replies.rule_usage(command.name))
             return
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         setting = group_service.get_setting(session, event.chat_id)
         setattr(setting, column, action == "on")
@@ -432,15 +516,14 @@ class GroupHandler:
         if not who:
             return
         limit = RULE_LIMITS[kind]
-        self._say(
-            event,
-            replies.warning(jid_user(who), noun, min(count, limit), limit),
-            [who],
-            notice=True,
-        )
+        if kind == "groupstatus":  # its own warning text, with its own counter
+            text = replies.groupstatus_warning(jid_user(who), min(count, limit), limit)
+        else:
+            text = replies.warning(jid_user(who), noun, min(count, limit), limit)
+        self._say(event, text, [who], notice=True)
         if kind in AUTO_KICK_RULES and count >= limit:
             # Also retried on a later violation if an earlier removal failed.
-            self._auto_kick(event, session, member, who, limit)
+            self._auto_kick(event, session, member, who, limit, kind)
         elif count == limit:
             self._say(
                 event,
@@ -456,9 +539,14 @@ class GroupHandler:
         member: str,
         who: str,
         limit: int,
+        kind: str = "sticker",
+        ids: list[str | None] | None = None,
     ) -> None:
-        """The member reached the warning limit: remove them, or tell the admins why not."""
-        person = self._admins.find_member(event.chat_id, self._sender_ids(event))
+        """The member reached the warning limit: remove them, or tell the admins why not.
+        `ids` says who that is; by default it is the sender of the event (a sticker or
+        status post), for !warn it is the warned member."""
+        audit_action = "autokick" if kind == "sticker" else f"autokick_{kind}"
+        person = self._admins.find_member(event.chat_id, ids or self._sender_ids(event))
         if person is None:
             return  # they already left the group
         reason = None
@@ -479,17 +567,20 @@ class GroupHandler:
                 if not status.startswith("2"):
                     reason = f"refused {status}"
         if reason is None:
-            group_service.reset_warnings(session, event.chat_id, member)
-            group_service.log_audit(session, event.chat_id, "AK", "autokick", member)
+            group_service.reset_warnings(session, event.chat_id, member, kind)
+            group_service.log_audit(session, event.chat_id, "AK", audit_action, member)
             self._say(
-                event, replies.autokick_done(jid_user(who), limit), [who], notice=True
+                event,
+                replies.autokick_done(jid_user(who), limit, kind),
+                [who],
+                notice=True,
             )
             return
         group_service.log_audit(
             session,
             event.chat_id,
             "AK",
-            "autokick",
+            audit_action,
             member,
             outcome=f"failed: {reason}",
         )
@@ -497,21 +588,103 @@ class GroupHandler:
         self._say(
             event,
             replies.autokick_failed(
-                jid_user(who), limit, [jid_user(a) for a in admins]
+                jid_user(who), limit, [jid_user(a) for a in admins], kind
             ),
             [who, *admins],
             notice=True,
         )
 
+    def _warn(self, event: IncomingEvent, command: Command, session: Session) -> None:
+        """!warn @member (or reply to their message): one warning; the 3rd removes them."""
+        if not self._may_manage(event):
+            self._refuse(event, replies.ONLY_ADMINS)
+            return
+        target = self._target_id(event)
+        if not target:
+            self._refuse_ack(event, replies.need_target("warn"))
+            return
+        person = self._admins.find_member(event.chat_id, [target])
+        if person is None:
+            self._refuse_ack(event, replies.member_not_found())
+            return
+        their_ids = self._admins.person_users(person)
+        bots = {jid_user(i) for i in self._safe_bot_ids()}
+        if (
+            their_ids & bots
+            or person.get("admin")
+            or is_owner(self._settings.owner_number, list(their_ids))
+        ):
+            self._refuse_ack(event, replies.cannot_warn())
+            return
+
+        key = self._admins.member_key(event.chat_id, [target])
+        who = person["id"]
+        limit = RULE_LIMITS["warn"]
+        count = group_service.add_warning(session, event.chat_id, key, "warn")
+        group_service.log_audit(session, event.chat_id, self._actor(event), "warn", key)
+        self._ack(
+            event,
+            replies.manual_warning(jid_user(who), min(count, limit), limit),
+            [who],
+        )
+        if count >= limit:
+            # Also retried on a later !warn if an earlier removal failed.
+            self._auto_kick(event, session, key, who, limit, "warn", [target])
+
+    def _showwarn(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> None:
+        """!showwarn @member: every warning of one member (stickers, status, !warn)."""
+        if not self._may_manage(event):
+            self._refuse(event, replies.ONLY_ADMINS)
+            return
+        target = self._target_id(event)
+        if not target:
+            self._refuse_ack(event, replies.need_target("showwarn"))
+            return
+        key = self._admins.member_key(event.chat_id, [target])
+        counts = group_service.member_warnings(session, event.chat_id, key)
+        if counts:
+            text = replies.member_warnings(jid_user(target), counts, RULE_LIMITS)
+        else:
+            text = replies.no_warnings_for(jid_user(target))
+        self._ack(event, text, [target])
+
+    def _showallwarn(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> None:
+        """!showallwarn: everyone in this group who has at least one warning."""
+        if not self._may_manage(event):
+            self._refuse(event, replies.ONLY_ADMINS)
+            return
+        everyone = group_service.group_warnings(session, event.chat_id)
+        if not everyone:
+            self._ack(event, replies.no_warnings_in_group())
+            return
+        ordered = sorted(
+            everyone.items(), key=lambda item: (-sum(item[1].values()), item[0])
+        )
+        shown, hidden = ordered[:MAX_LIST_ITEMS], len(ordered) - MAX_LIST_ITEMS
+        rows: list[tuple[str, dict[str, int]]] = []
+        mentions: list[str] = []
+        for key, counts in shown:
+            person = self._admins.find_member(event.chat_id, [key])
+            if person is not None and person.get("id"):
+                mentions.append(person["id"])
+                rows.append((f"@{jid_user(person['id'])}", counts))
+            else:  # they left the group: show the number, nobody to notify
+                rows.append((f"+{key} (left the group)", counts))
+        self._ack(event, replies.all_warnings(rows, max(hidden, 0)), mentions)
+
     def _resetwarn(
         self, event: IncomingEvent, command: Command, session: Session
     ) -> None:
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         target = self._target_id(event)
         if not target:
-            self._ack(event, replies.need_target("resetwarn"))
+            self._refuse_ack(event, replies.need_target("resetwarn"))
             return
         key = self._admins.member_key(event.chat_id, [target])
         group_service.reset_warnings(session, event.chat_id, key)
@@ -523,14 +696,14 @@ class GroupHandler:
     # -- members ---------------------------------------------------------------
     def _kick(self, event: IncomingEvent, command: Command, session: Session) -> None:
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         target = self._target_id(event)
         if not target:
-            self._ack(event, replies.need_target("kick"))
+            self._refuse_ack(event, replies.need_target("kick"))
             return
         if not self._admins.bot_is_admin(event.chat_id):
-            self._ack(event, replies.NEED_ADMIN)
+            self._refuse_ack(event, replies.NEED_ADMIN)
             return
         person = self._admins.find_member(event.chat_id, [target])
         if person is None:
@@ -590,14 +763,14 @@ class GroupHandler:
 
     def _add(self, event: IncomingEvent, command: Command, session: Session) -> None:
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         digits = "".join(ch for ch in " ".join(command.args) if ch.isdigit())
         if not 8 <= len(digits) <= 15 or digits.startswith("0"):
-            self._ack(event, replies.add_usage())
+            self._refuse_ack(event, replies.add_usage())
             return
         if not self._admins.bot_is_admin(event.chat_id):
-            self._ack(event, replies.NEED_ADMIN)
+            self._refuse_ack(event, replies.NEED_ADMIN)
             return
 
         target = f"***{digits[-4:]}"
@@ -642,10 +815,10 @@ class GroupHandler:
         self, event: IncomingEvent, command: Command, session: Session
     ) -> None:
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         if not self._admins.bot_is_admin(event.chat_id):
-            self._ack(event, replies.NEED_ADMIN)
+            self._refuse_ack(event, replies.NEED_ADMIN)
             return
         closing = command.name == "close"
         try:
@@ -667,7 +840,7 @@ class GroupHandler:
     ) -> None:
         """!grouptimer on | off | status | close HH:MM | open HH:MM (owner and admins)."""
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         setting = group_service.get_setting(session, event.chat_id)
         close = setting.timer_close or group_timer.DEFAULT_CLOSE
@@ -708,10 +881,10 @@ class GroupHandler:
         elif action in {"close", "open"} and len(args) == 2:
             value = group_timer.parse_time(args[1])
             if value is None:
-                self._ack(event, replies.timer_usage())
+                self._refuse_ack(event, replies.timer_usage())
                 return
             if value == (open_ if action == "close" else close):
-                self._ack(event, replies.timer_same_time())
+                self._refuse_ack(event, replies.timer_same_time())
                 return
             if action == "close":
                 setting.timer_close, close = value, value
@@ -728,7 +901,7 @@ class GroupHandler:
             )
             self._ack(event, replies.timer_time_set(action, value, enabled))
         else:
-            self._ack(event, replies.timer_usage())
+            self._refuse_ack(event, replies.timer_usage())
 
     # -- announcements to everyone ---------------------------------------------------
     def _tagall(
@@ -737,19 +910,19 @@ class GroupHandler:
         """!tagall <text>: the heading and the text are visible; everybody is notified
         through hidden mentions, so no names or numbers appear."""
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return None
         text = rest_of_command(
             event.text or ""
         )  # exactly as typed: case, Urdu, line breaks
         if not text:
-            self._ack(event, replies.tagall_usage())
+            self._refuse_ack(event, replies.tagall_usage())
             return None
         if len(text) > MAX_ANNOUNCEMENT_CHARS:
-            self._ack(event, replies.tagall_too_long(MAX_ANNOUNCEMENT_CHARS))
+            self._refuse_ack(event, replies.tagall_too_long(MAX_ANNOUNCEMENT_CHARS))
             return None
         if not self._tagall_limiter.allow(event.chat_id):
-            self._ack(event, replies.tagall_wait())
+            self._refuse_ack(event, replies.tagall_wait())
             return None
         actor = self._actor(event)
         return lambda: self._finish_tagall(event, text, actor)
@@ -777,7 +950,7 @@ class GroupHandler:
                 outcome,
             )
         if outcome != "ok":
-            self._ack(event, replies.tagall_failed())
+            self._refuse_ack(event, replies.tagall_failed())
 
     # -- questions ----------------------------------------------------------------
     def _ask(
@@ -796,10 +969,10 @@ class GroupHandler:
             return None
         setting = group_service.get_setting(session, event.chat_id)
         if not setting.ask_enabled:
-            self._say(event, replies.ask_off())
+            self._refuse(event, replies.ask_off())
             return None
         if not rest:
-            self._say(
+            self._refuse(
                 event,
                 replies.ask_needs_book_code()
                 if self._knowledge
@@ -807,17 +980,17 @@ class GroupHandler:
             )
             return None
         if len(rest) > MAX_QUESTION_CHARS:
-            self._say(event, replies.ask_too_long(MAX_QUESTION_CHARS))
+            self._refuse(event, replies.ask_too_long(MAX_QUESTION_CHARS))
             return None
         user = f"{event.chat_id}:{self._actor(event)}"
         if not (self._ask_user.allow(user) and self._ask_group.allow(event.chat_id)):
-            self._say(event, replies.SLOW_DOWN)
+            self._refuse(event, replies.SLOW_DOWN)
             return None
 
         if self._knowledge is not None:  # answer from the Google Drive books
             book_code, question = split_book_code(rest)
             if book_code is None or not question:
-                self._say(event, replies.ask_needs_book_code())
+                self._refuse(event, replies.ask_needs_book_code())
                 return None
             return lambda: self._finish_drive_ask(event, book_code, question)
 
@@ -889,7 +1062,7 @@ class GroupHandler:
     ) -> None:
         """!chat on | off | status: the Master Owner and this group's admins, per group."""
         if not self._may_manage(event):
-            self._say(event, replies.ONLY_ADMINS)
+            self._refuse(event, replies.ONLY_ADMINS)
             return
         action = command.args[0] if len(command.args) == 1 else ""
         setting = group_service.get_setting(session, event.chat_id)
@@ -906,7 +1079,7 @@ class GroupHandler:
             )
             return
         if action not in ON_WORDS | OFF_WORDS:
-            self._say(event, replies.chat_usage())
+            self._refuse(event, replies.chat_usage())
             return
         turning_on = action in ON_WORDS
         if bool(setting.chat_enabled) == turning_on:
@@ -964,11 +1137,11 @@ class GroupHandler:
         self, event: IncomingEvent, text: str, speaker: Speaker, member: str
     ) -> Deferred:
         if len(text) > MAX_CHAT_CHARS:
-            self._say(event, replies.chat_too_long(MAX_CHAT_CHARS))
+            self._refuse(event, replies.chat_too_long(MAX_CHAT_CHARS))
             return None
         key = f"{event.chat_id}:{member}"
         if not self._chat_user.allow(key):
-            self._say(event, replies.SLOW_DOWN)
+            self._refuse(event, replies.SLOW_DOWN)
             return None
         return lambda: self._finish_ai(event, text, speaker, member)
 
@@ -1003,11 +1176,11 @@ class GroupHandler:
         """!notes <book code>: show the numbered menu and remember who must answer it."""
         args = self._book_code_args(command)
         if len(args) != 1:
-            self._say(event, replies.notes_usage())
+            self._refuse(event, replies.notes_usage())
             return
         code = material_service.normalize_book_code(args[0])
         if code is None:
-            self._say(event, replies.invalid_book_code())
+            self._refuse(event, replies.invalid_book_code())
             return
         self._pending.set(event.chat_id, self._member_key(event), code)
         self._say(event, replies.notes_menu(code, MENU_TTL_SECONDS // 60))
@@ -1019,11 +1192,11 @@ class GroupHandler:
         args = self._book_code_args(command)
         if len(args) != 1:
             usage = "assignments" if command.name == "assignment" else command.name
-            self._say(event, replies.material_usage(usage))
+            self._refuse(event, replies.material_usage(usage))
             return None
         code = material_service.normalize_book_code(args[0])
         if code is None:
-            self._say(event, replies.invalid_book_code())
+            self._refuse(event, replies.invalid_book_code())
             return None
         category = material_service.COMMAND_CATEGORY[command.name]
         return self._fetch_materials(event, session, category, code)
@@ -1034,11 +1207,12 @@ class GroupHandler:
         """Look in Google Drive for this category + book code and send what is found.
         Any group where AK is ON may ask: there is no per-group file list."""
         if self._drive is None:
-            self._say(event, replies.drive_not_connected())
+            self._refuse(event, replies.drive_not_connected())
             return None
         if not self._files_user.allow(f"{event.chat_id}:{self._actor(event)}"):
-            self._say(event, replies.SLOW_DOWN)
+            self._refuse(event, replies.SLOW_DOWN)
             return None
+        _OUTCOME.set("later")  # the slow part reacts once it knows what the library has
         return lambda: self._send_from_drive(event, category, book_code)
 
     def _send_from_drive(
@@ -1049,31 +1223,169 @@ class GroupHandler:
             files = self._drive.find(category, book_code)  # network: slow, so deferred
         except DriveError as err:
             logger.warning("drive: lookup failed: %s", err)
+            self._react(event, REACT_REFUSED)
             self._say(event, replies.drive_unavailable(), notice=True)
             return
         if not files:
+            self._react(event, REACT_REFUSED)
             self._say(event, replies.materials_missing(label, book_code), notice=True)
             return
-        shown = files[:MAX_FILES_PER_REQUEST]
-        for file in shown:
-            try:
-                stored_name = self._drive.local_copy(file)
-            except DriveError as err:
-                logger.warning("drive: could not fetch a file: %s", err)
-                self._say(event, replies.library_failed(), notice=True)
-                return
-            title = file.name[:-4] if file.name.lower().endswith(".pdf") else file.name
-            info = MaterialInfo(
-                0, title, book_code, 0, stored_name, book_code, category
-            )
-            if not self._send_file(event, info):
-                return  # stop at the first failure instead of repeating the error
-        if len(files) > len(shown):
-            self._say(
-                event, replies.materials_more(len(files) - len(shown)), notice=True
-            )
+        self._react(event, REACT_OK)
+        batch = FileBatch(
+            event.chat_id, self._actor(event), book_code, list(files), label=label
+        )
+        self._forget_batch(batch.chat_id, batch.actor)  # a new request replaces the old list
+        batch.busy = True
+        self._send_batch(event, batch)
 
-    def _send_file(self, event: IncomingEvent, material: MaterialInfo) -> bool:
+    # -- sending files five at a time, with the More / Stop buttons -------------------
+    def _send_batch(self, event: IncomingEvent, batch: FileBatch) -> None:
+        """Send the next (up to) five files of this list. If more are waiting, say so and
+        show the More / Stop buttons. `batch.busy` is set by the caller."""
+        try:
+            chunk = batch.files[batch.sent : batch.sent + MAX_FILES_PER_REQUEST]
+            waiting = len(batch.files) - batch.sent
+            self._say(
+                event,
+                replies.materials_sending(len(chunk), waiting, batch.book_code),
+                notice=True,
+            )
+            for file in chunk:
+                try:
+                    stored_name = self._drive.local_copy(file)
+                except DriveError as err:
+                    logger.warning("drive: could not fetch a file: %s", err)
+                    self._say(event, replies.library_failed(), notice=True)
+                    self._forget_batch(batch.chat_id, batch.actor)
+                    return
+                extension = file_extension(file.name)  # .pdf, .docx, .txt, .cpp, ...
+                title = (
+                    file.name[: -len(extension)]
+                    if file.name.lower().endswith(extension)
+                    else file.name
+                )
+                info = MaterialInfo(
+                    0, title, batch.book_code, 0, stored_name, batch.book_code, batch.label
+                )
+                if not self._send_file(event, info, extension):
+                    # stop at the first failure instead of repeating the error
+                    self._forget_batch(batch.chat_id, batch.actor)
+                    return
+            batch.sent += len(chunk)
+            left = len(batch.files) - batch.sent
+            if left <= 0:
+                self._forget_batch(batch.chat_id, batch.actor)
+                self._announce_done(event, batch)
+                return
+            batch.expires_at = self._clock() + BATCH_TTL_SECONDS
+            self._remember_batch(batch)
+            self._offer_more(event, batch, len(chunk), left)
+        finally:
+            batch.busy = False
+
+    def _announce_done(self, event: IncomingEvent, batch: FileBatch) -> None:
+        """Every file of the list has been shared: say so, tagging the person who asked."""
+        who = event.raw_participant or event.sender_id
+        text = replies.materials_done(
+            jid_user(who) if who else None,
+            batch.book_code,
+            batch.label,
+            len(batch.files),
+        )
+        self._send_essential(event, text, [who] if who else None)
+
+    def _send_essential(
+        self, event: IncomingEvent, text: str, mentions: list[str] | None = None
+    ) -> None:
+        """A message people must not miss (what to tap, that everything is shared). It is
+        not behind the chat's reply limit: the per-person file limit already bounds it."""
+        try:
+            self._adapter.send_text(event.chat_id, text, mentions)
+        except AdapterError as err:
+            logger.warning("group: could not send the reply: %s", err)
+
+    def _offer_more(
+        self, event: IncomingEvent, batch: FileBatch, sent_now: int, left: int
+    ) -> None:
+        """"✅ MGT201 · 5 files · 8 left" with a More and a Stop button. If the adapter
+        cannot show buttons, the same text goes out plainly: it also says what to type."""
+        text = replies.materials_progress(batch.book_code, sent_now, left)
+        # Not behind the chat's reply limit: without this message nobody knows how to
+        # get the rest. It is already bounded by the per-person file limit.
+        buttons = [
+            Button("!more", replies.more_button(min(left, MAX_FILES_PER_REQUEST))),
+            Button("!stop", replies.STOP_BUTTON),
+        ]
+        try:
+            self._adapter.send_buttons(event.chat_id, text, buttons, self._name)
+            return
+        except AdapterError as err:
+            logger.warning("group: buttons not available, sending plain text: %s", err)
+        try:
+            self._adapter.send_text(event.chat_id, text)
+        except AdapterError as err:
+            logger.warning("group: could not send the reply: %s", err)
+
+    def _remember_batch(self, batch: FileBatch) -> None:
+        with self._batch_lock:
+            now = self._clock()
+            for key in [k for k, b in self._batches.items() if b.expires_at <= now]:
+                del self._batches[key]
+            while len(self._batches) >= MAX_OPEN_BATCHES:
+                del self._batches[next(iter(self._batches))]  # the oldest
+            self._batches[(batch.chat_id, batch.actor)] = batch
+
+    def _forget_batch(self, chat_id: str, actor: str) -> FileBatch | None:
+        with self._batch_lock:
+            return self._batches.pop((chat_id, actor), None)
+
+    def _live_batch(self, chat_id: str, actor: str) -> FileBatch | None:
+        """This person's waiting file list, unless it has expired. Caller holds the lock."""
+        batch = self._batches.get((chat_id, actor))
+        if batch is not None and batch.expires_at <= self._clock():
+            del self._batches[(chat_id, actor)]
+            return None
+        return batch
+
+    def _has_batch(self, event: IncomingEvent) -> bool:
+        with self._batch_lock:
+            return self._live_batch(event.chat_id, self._actor(event)) is not None
+
+    def _more(self, event: IncomingEvent, command: Command, session: Session) -> Deferred:
+        """!more (or the More button): the next five files of this person's list."""
+        with self._batch_lock:
+            batch = self._live_batch(event.chat_id, self._actor(event))
+            others = batch is None and any(
+                chat == event.chat_id and b.expires_at > self._clock()
+                for (chat, _), b in self._batches.items()
+            )
+            busy = batch is not None and batch.busy
+            if batch is not None and not busy:
+                batch.busy = True  # a double tap must not send the same files twice
+        if batch is None:
+            self._refuse(event, replies.batch_not_yours() if others else replies.batch_expired())
+            return None
+        if busy:
+            self._refuse(event, replies.batch_busy())
+            return None
+        if not self._files_user.allow(f"{event.chat_id}:{self._actor(event)}"):
+            batch.busy = False
+            self._refuse(event, replies.SLOW_DOWN)
+            return None
+        return lambda: self._send_batch(event, batch)
+
+    def _stop(self, event: IncomingEvent, command: Command, session: Session) -> None:
+        """!stop (or the Stop button): forget the rest of this person's file list."""
+        batch = self._forget_batch(event.chat_id, self._actor(event))
+        if batch is None:
+            self._refuse(event, replies.batch_expired())
+            return
+        left = len(batch.files) - batch.sent
+        self._say(event, replies.materials_stopped(batch.sent, left), notice=True)
+
+    def _send_file(
+        self, event: IncomingEvent, material: MaterialInfo, extension: str = ".pdf"
+    ) -> bool:
         path = Path(self._settings.uploads_dir).resolve() / material.stored_name
         if not path.is_file():
             logger.error("material %s is missing on disk", material.id)
@@ -1083,7 +1395,7 @@ class GroupHandler:
             self._adapter.send_document(
                 event.chat_id,
                 str(path),
-                safe_filename(material.title),
+                safe_filename(material.title, extension),
                 replies.library_sending(material.title),
             )
         except AdapterError as err:

@@ -40,13 +40,39 @@ def get_warnings(session: Session, group_id: str, user_id: str, kind: str) -> in
     return row.count if row else 0
 
 
-def reset_warnings(session: Session, group_id: str, user_id: str) -> int:
-    """Clear all warnings of one member in one group; return how many rows were cleared."""
+def member_warnings(session: Session, group_id: str, user_id: str) -> dict[str, int]:
+    """Every warning kind one member has in one group, e.g. {"sticker": 2, "warn": 1}."""
     rows = session.scalars(
         select(GroupWarning).where(
             GroupWarning.group_id == group_id, GroupWarning.user_id == user_id
         )
     ).all()
+    return {row.kind: row.count for row in rows if row.count > 0}
+
+
+def group_warnings(session: Session, group_id: str) -> dict[str, dict[str, int]]:
+    """Everyone who has warnings in a group: {member: {kind: count}}."""
+    rows = session.scalars(
+        select(GroupWarning).where(GroupWarning.group_id == group_id)
+    ).all()
+    result: dict[str, dict[str, int]] = {}
+    for row in rows:
+        if row.count > 0:
+            result.setdefault(row.user_id, {})[row.kind] = row.count
+    return result
+
+
+def reset_warnings(
+    session: Session, group_id: str, user_id: str, kind: str | None = None
+) -> int:
+    """Clear the warnings of one member in one group (all kinds, or only `kind`);
+    return how many rows were cleared."""
+    query = select(GroupWarning).where(
+        GroupWarning.group_id == group_id, GroupWarning.user_id == user_id
+    )
+    if kind is not None:
+        query = query.where(GroupWarning.kind == kind)
+    rows = session.scalars(query).all()
     for row in rows:
         session.delete(row)
     return len(rows)

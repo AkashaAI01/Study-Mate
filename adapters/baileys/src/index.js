@@ -19,13 +19,13 @@ const BOT_NUMBER = (process.env.BOT_NUMBER || "").replace(/\D/g, "");
 const SECRET = process.env.ADAPTER_SHARED_SECRET || "";
 const BACKEND_URL = (process.env.BACKEND_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
 const PORT = Number(process.env.ADAPTER_PORT || 3001);
-const ALLOW = (process.env.ADAPTER_ALLOW || "send_text,send_document")
+const ALLOW = (process.env.ADAPTER_ALLOW || "send_text,send_document,react,send_buttons")
   .split(",")
   .map((item) => item.trim())
   .filter(Boolean);
 const AUTH_DIR = path.join(HERE, "..", "auth");
 const FILES_DIR = path.resolve(HERE, "..", "..", "..", "storage", "uploads");
-const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_FILE_BYTES = 60 * 1024 * 1024; // the biggest file AK sends (keep in step with MAX_SEND_MB)
 
 // Optional diagnostics (both off by default): ADAPTER_DEBUG=1 prints one line for every
 // WhatsApp message that arrives (never its text); ADAPTER_LOG_LEVEL=warn shows Baileys errors.

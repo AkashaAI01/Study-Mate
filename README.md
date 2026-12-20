@@ -107,11 +107,50 @@ Categories (the only valid ones): `handouts`, `midterm_files`, `final_term_files
 | `!finalterm files CS301` | Study Materials / Notes / Final Term Files |
 | `!assignments CS301` | Study Materials / Assignments (`!assignment` also works) |
 
-**File names must START with the book code**: `CS301 - Lecture 1.pdf`, `CS301_Midterm.pdf`
-or `CS301.pdf` all match `CS301`. `CS3010 - x.pdf` does not. A file you add or replace in
-Drive is found within a minute. One request sends at most 5 files, and one person can make
-3 file requests per minute. Files are copied to `storage/uploads` before sending (the only
-folder the WhatsApp adapter may send from) and reused until the Drive file changes.
+**Folders are searched all the way down.** Each of the four category folders (Handouts, Midterm,
+Final Term, Assignments) is searched completely: files directly inside it, inside course
+folders, and inside folders nested to any depth. Nothing outside the category folder is ever
+looked at, shortcuts are not followed, and a file that shows up in several places (or is an
+identical copy) is sent once. Folders found are remembered, so a repeat search is one request
+instead of one per level, and a folder you add, move or delete is noticed within a minute.
+If you give a folder's ID in `.env`, AK never looks that folder up by name.
+
+**A file belongs to a book code** if its own name STARTS with the code (`CS301 - Lecture 1.pdf`,
+`CS301_Midterm.pdf` or `CS301.pdf` all match `CS301`), or if it sits anywhere inside a folder
+whose name starts with the code (`CS301 - Databases/Midterm 2024.pdf`). `CS3010 - x.pdf` and a
+folder called `CS3010` do not match `CS301`. A file you add or replace in
+Drive is found within a minute. One person can make 3 file requests per minute. Files are
+copied to `storage/uploads` before sending (the only folder the WhatsApp adapter may send
+from) and reused until the Drive file changes.
+
+**Any file format works, not only PDF**: Word (`.doc`, `.docx`), Excel, PowerPoint, text, code
+(`.cpp`, `.py`, ...), zip files and so on are found by the same book-code rule and sent with their
+own name and extension. A Google Doc, Sheet or Slide in the folder is sent as `.docx`, `.xlsx` or
+`.pptx` (other Google-only items such as forms are skipped). Files up to **60 MB** are sent
+(`MAX_SEND_MB` in `.env`; the adapter's own limit is the same). Only PDFs are used for
+answering `!ask` questions, and those still stop at `MAX_PDF_MB` (20).
+
+**Files go out five at a time.** AK puts a ✅ on the request, says `⏳ Sending 5 of 11 file(s)
+for MTH202 · Please wait...`, sends five files, then shows `✅ MTH202 · 5 files · 6 left` with two
+buttons, **More 5 Files** and **Stop**. Tapping a button works exactly like typing `!more` or
+`!stop` (plain `more` / `stop` also work, but only for the person whose list is waiting). Only
+the person who asked can use the buttons, they stop working after 15 minutes, and a new
+request replaces the old list. When the last file has been sent (2 files, 5 files or 12), AK
+closes with a **FILES SHARED** message that tags the person and shows the course, the
+category and how many files were shared. A list of 5 or fewer never shows the buttons.
+
+### Reactions and buttons
+
+* Every command AK understands gets an emoji on the member's message: **✅** when it worked,
+  **❌** when it was refused (not allowed, wrong usage, book not found, ...). Ordinary chat
+  messages, unknown commands and groups where AK is OFF get nothing.
+* Both features need two adapter actions. **Add `react,send_buttons` to `ADAPTER_ALLOW` in
+  `.env`** and restart the adapter. Without `react` there are simply no emojis; without
+  `send_buttons` the same "X left" message is sent as plain text telling people to type `!more`
+  or `!stop`, so nothing breaks.
+* The buttons are WhatsApp "quick reply" buttons. Baileys has no official call for them, so the
+  adapter builds the message itself (`sendButtons` in `adapters/baileys/src/actions.js`). If a
+  future WhatsApp update stops showing them, remove `send_buttons` from `ADAPTER_ALLOW`.
 
 ### Google Drive setup
 
@@ -178,9 +217,22 @@ per group by the owner with `!ask on`).
 are counted **per member, per group**. The **5th warning removes the member** and the group is told
 why. Admins and the owner are never warned or removed. `!resetwarn @member` clears a member's count.
 
+**Manual warnings (owner and group admins):**
+
+| Command | What it does |
+|---|---|
+| `!warn @member` | Give a warning (or reply to the member's message). The **3rd** warning removes them. |
+| `!showwarn @member` | Show all of that member's warnings: stickers/GIFs, group status posts and `!warn`. |
+| `!showallwarn` | List every member of the group who has warnings (most warnings first, up to 30). |
+
+`!warn` has its own counter, separate from the sticker (5) and group status (2) counters.
+Admins, the owner and AK itself cannot be warned.
+
 * AK must be a group admin to delete and remove. If WhatsApp refuses the removal, AK tags the
   group admins asking them to remove the member by hand, and tries again on the member's next sticker.
-* Group status posts (`!groupstatus on`) keep the old behaviour: warn up to 3, no automatic removal.
+* Group status posts (`!groupstatus on`) have their own, separate warning count: the **2nd warning**
+  removes the member (same safety rules: AK must be a group admin, admins and the owner are exempt).
+  Sticker warnings and group status warnings never add up together.
 
 ## Group timer (daily close and open)
 

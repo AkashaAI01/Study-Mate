@@ -59,7 +59,7 @@ def _create_drive_library() -> DriveLibrary | None:
     except DriveError as err:
         logger.warning("study materials: Google Drive unavailable: %s", err)
         return None
-    return DriveLibrary(client, Path(settings.uploads_dir), settings.max_pdf_mb * 1024 * 1024)
+    return DriveLibrary(client, Path(settings.uploads_dir), settings.max_send_mb * 1024 * 1024)
 
 
 def _create_assistant(

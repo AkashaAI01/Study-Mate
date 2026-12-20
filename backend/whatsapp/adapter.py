@@ -7,6 +7,15 @@ class AdapterError(Exception):
 
 
 @dataclass(frozen=True)
+class Button:
+    """One tappable button under a message. `id` is what AK receives back when someone
+    taps it (always a command such as "!more"); `text` is the label people see."""
+
+    id: str
+    text: str
+
+
+@dataclass(frozen=True)
 class MediaFile:
     """A downloaded image, sticker or voice note, held in memory only."""
 
@@ -39,6 +48,29 @@ class WhatsAppAdapter(ABC):
         self, chat_id: str, file_path: str, file_name: str, caption: str | None = None
     ) -> str | None:
         """Send a PDF stored under storage/uploads into a chat."""
+
+    def react(
+        self,
+        chat_id: str,
+        message_id: str,
+        emoji: str,
+        participant: str | None = None,
+    ) -> None:
+        """React to a message with an emoji (for example the ✅ on a command).
+        Adapters that cannot do this simply raise AdapterError."""
+        raise AdapterError("this adapter cannot react to messages")
+
+    def send_buttons(
+        self,
+        chat_id: str,
+        text: str,
+        buttons: list[Button],
+        footer: str | None = None,
+    ) -> str | None:
+        """Send a message with tappable buttons; return its message ID if known.
+        Adapters that cannot do this raise AdapterError and the caller falls back
+        to a plain text message."""
+        raise AdapterError("this adapter cannot send buttons")
 
     @abstractmethod
     def delete_message(

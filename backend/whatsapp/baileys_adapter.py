@@ -4,9 +4,10 @@ import time
 
 import httpx
 
-from backend.whatsapp.adapter import AdapterError, MediaFile, WhatsAppAdapter
+from backend.whatsapp.adapter import AdapterError, Button, MediaFile, WhatsAppAdapter
 
 BOT_IDS_CACHE_SECONDS = 60
+SEND_DOCUMENT_TIMEOUT = 300  # a 60 MB file takes a while to upload to WhatsApp
 
 
 class BaileysAdapter(WhatsAppAdapter):
@@ -19,14 +20,20 @@ class BaileysAdapter(WhatsAppAdapter):
         self._bot_ids: list[str] = []
         self._bot_ids_at = 0.0
 
-    def _request(self, method: str, path: str, body: dict | None = None) -> dict:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        timeout: float | None = None,
+    ) -> dict:
         try:
             response = httpx.request(
                 method,
                 self._base_url + path,
                 headers=self._headers,
                 json=body,
-                timeout=self._timeout,
+                timeout=timeout or self._timeout,
             )
         except httpx.HTTPError as err:
             raise AdapterError(
@@ -66,7 +73,37 @@ class BaileysAdapter(WhatsAppAdapter):
         }
         if caption:
             body["caption"] = caption
-        return self._request("POST", "/action/send_document", body).get("message_id")
+        return self._request(
+            "POST", "/action/send_document", body, timeout=SEND_DOCUMENT_TIMEOUT
+        ).get("message_id")
+
+    def react(
+        self,
+        chat_id: str,
+        message_id: str,
+        emoji: str,
+        participant: str | None = None,
+    ) -> None:
+        body: dict = {"chat_id": chat_id, "message_id": message_id, "emoji": emoji}
+        if participant:
+            body["participant"] = participant
+        self._request("POST", "/action/react", body)
+
+    def send_buttons(
+        self,
+        chat_id: str,
+        text: str,
+        buttons: list[Button],
+        footer: str | None = None,
+    ) -> str | None:
+        body: dict = {
+            "chat_id": chat_id,
+            "text": text,
+            "buttons": [{"id": b.id, "text": b.text} for b in buttons],
+        }
+        if footer:
+            body["footer"] = footer
+        return self._request("POST", "/action/send_buttons", body).get("message_id")
 
     def delete_message(
         self, chat_id: str, message_id: str, participant: str | None = None

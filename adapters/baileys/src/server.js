@@ -8,7 +8,9 @@ import {
   downloadMedia,
   getGroupInfo,
   removeMember,
+  sendButtons,
   sendDocument,
+  sendReaction,
   setGroupMessages,
   sendText,
 } from "./actions.js";
@@ -61,6 +63,8 @@ export function createServer({ secret, allow, getSock, getBotIds = () => [], rec
   const handlers = {
     send_text: (sock, body) => sendText(sock, body),
     send_document: (sock, body) => sendDocument(sock, body, { filesDir, maxBytes: maxFileBytes }),
+    send_buttons: (sock, body) => sendButtons(sock, body),
+    react: (sock, body) => sendReaction(sock, body),
     delete: (sock, body) => deleteMessage(sock, body),
     remove: (sock, body) => removeMember(sock, body),
     add: (sock, body) => addMember(sock, body),

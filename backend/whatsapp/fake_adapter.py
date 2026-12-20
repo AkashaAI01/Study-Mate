@@ -1,4 +1,4 @@
-from backend.whatsapp.adapter import AdapterError, MediaFile, WhatsAppAdapter
+from backend.whatsapp.adapter import AdapterError, Button, MediaFile, WhatsAppAdapter
 
 
 class FakeAdapter(WhatsAppAdapter):
@@ -21,6 +21,11 @@ class FakeAdapter(WhatsAppAdapter):
         self.removed: list[tuple[str, str]] = []
         self.added: list[tuple[str, str]] = []
         self.closed_calls: list[tuple[str, bool]] = []
+        # (chat_id, message_id, emoji) of every reaction; (chat_id, text, buttons) of
+        # every message with buttons (its text is also in `sent`, like any message)
+        self.reactions: list[tuple[str, str, str]] = []
+        self.button_messages: list[tuple[str, str, list[Button]]] = []
+        self.buttons_enabled = True  # False: like an adapter whose ADAPTER_ALLOW lacks it
         self.remove_status = "200"
         self.add_status = "200"
         self.groups = groups or {}
@@ -48,6 +53,34 @@ class FakeAdapter(WhatsAppAdapter):
             raise AdapterError("fake adapter failure")
         self.documents.append((chat_id, file_path, file_name))
         return f"FAKEDOC{len(self.documents)}"
+
+    def react(
+        self,
+        chat_id: str,
+        message_id: str,
+        emoji: str,
+        participant: str | None = None,
+    ) -> None:
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        self.reactions.append((chat_id, message_id, emoji))
+
+    def send_buttons(
+        self,
+        chat_id: str,
+        text: str,
+        buttons: list[Button],
+        footer: str | None = None,
+    ) -> str | None:
+        if self.fail:
+            raise AdapterError("fake adapter failure")
+        if not self.buttons_enabled:
+            raise AdapterError("adapter said 403: action_disabled")
+        self.sent.append((chat_id, text))
+        self.sent_mentions.append([])
+        self.sent_hidden_mentions.append([])
+        self.button_messages.append((chat_id, text, list(buttons)))
+        return f"FAKE{len(self.sent)}"
 
     def delete_message(
         self, chat_id: str, message_id: str, participant: str | None = None

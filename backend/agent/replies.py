@@ -10,7 +10,7 @@ warnings are left unsigned on purpose so busy groups are not flooded with footer
 
 from datetime import datetime, timedelta, timezone
 
-SIGNATURE = "— Akasha"
+SIGNATURE = "> *Powered by Akasha ⚡*"
 
 # Pakistan is UTC+5 all year (no daylight saving), so a fixed offset needs no tz database.
 _PAKISTAN = timezone(timedelta(hours=5))
@@ -199,15 +199,19 @@ def help_text(name: str) -> str:
         "• *!notes <book code>* — pick Handouts, Midterm or Final Term files (e.g. !notes CS101)\n"
         "• *!handouts <book code>* — handouts\n"
         "• *!midterm files <book code>* — midterm files\n"
+        "• *!more* / *!stop* — after files are sent: get the next 5 files, or stop\n"
         "• *!finalterm files <book code>* — final term files\n"
         "• *!assignments <book code>* — assignments\n"
         "• *!ask <book code> <question>* — ask from the library notes (e.g. !ask CS301 what is a pointer?)\n\n"
         "   🛡️ *Group admins*\n"
         "• *!sticker on / off* — delete stickers and GIFs, warn the sender, and remove them after 5 warnings\n"
-        "• *!groupstatus on / off* — the same for group status posts\n"
+        "• *!groupstatus on / off* — delete group status posts, warn the sender, and remove them after 2 warnings\n"
         "• *!kick @member* — remove a member (mention them or reply to their message)\n"
         "• *!add 923001234567* — add a member by phone number, with the country code\n"
         "• *!close / !open* — only admins can write / everyone can write\n"
+        "• *!warn @member* — give a member a warning (the 3rd warning removes them)\n"
+        "• *!showwarn @member* — show all of a member's warnings\n"
+        "• *!showallwarn* — list every member who has warnings in this group\n"
         "• *!resetwarn @member* — clear a member's warnings\n"
         "• *!grouptimer on / off / status / close 23:00 / open 07:00* — close and open the group daily\n"
         "• *!tagall <text>* — send an IMPORTANT announcement that notifies everyone\n\n"
@@ -313,6 +317,87 @@ def warning(who: str, noun: str, count: int, limit: int) -> str:
         f"⚠️ *Warning {count}/{limit}:* {noun} are not allowed in this group.\n\n"
         "🚫 Please follow the group rules. Repeated violations can lead to removal."
     )
+
+
+def groupstatus_warning(who: str, count: int, limit: int) -> str:
+    return (
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       ⚠️ *GROUP WARNING*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"👤 *Member:* @{who}\n"
+        f"⚠️ *Warning {count}/{limit}:* Group status posts are not allowed in this group.\n\n"
+        f"🚫 Warning {limit} removes you from the group."
+    )
+
+
+def manual_warning(who: str, count: int, limit: int) -> str:
+    return (
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       ⚠️ *ADMIN WARNING*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"👤 *Member:* @{who}\n"
+        f"⚠️ *Warning {count}/{limit}:* You were warned by a group admin.\n\n"
+        f"🚫 Warning {limit} removes you from the group. Please follow the group rules."
+    )
+
+
+def cannot_warn() -> str:
+    return "🚫 I cannot warn myself, my owner or another group admin."
+
+
+def member_not_found() -> str:
+    return "🔎 I cannot find that member in this group."
+
+
+# (kind, label, limit) in the order they are shown by !showwarn
+WARNING_KINDS = (
+    ("sticker", "Stickers / GIFs"),
+    ("groupstatus", "Group status posts"),
+    ("warn", "Admin warnings (!warn)"),
+)
+
+
+def member_warnings(who: str, counts: dict[str, int], limits: dict[str, int]) -> str:
+    lines = [
+        f"• {label}: *{counts.get(kind, 0)}/{limits[kind]}*"
+        for kind, label in WARNING_KINDS
+    ]
+    total = sum(counts.get(kind, 0) for kind, _ in WARNING_KINDS)
+    return (
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       📋 *MEMBER WARNINGS*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"👤 *Member:* @{who}\n"
+        + "\n".join(lines)
+        + f"\n\n📊 *Total:* {total}"
+    )
+
+
+def no_warnings_for(who: str) -> str:
+    return f"✅ @{who} has no warnings in this group."
+
+
+def all_warnings(rows: list[tuple[str, dict[str, int]]], hidden: int) -> str:
+    """rows: (display text of the member, {kind: count}), already sorted."""
+    names = dict(WARNING_KINDS)
+    lines = []
+    for number, (who, counts) in enumerate(rows, start=1):
+        parts = " | ".join(
+            f"{names[kind]}: {counts[kind]}" for kind, _ in WARNING_KINDS if counts.get(kind)
+        )
+        lines.append(f"{number}. {who}\n    {parts}")
+    text = (
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       📋 *ALL WARNINGS*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n" + "\n".join(lines)
+    )
+    if hidden:
+        text += f"\n\n…and {hidden} more member{'s' if hidden != 1 else ''}."
+    return text
+
+
+def no_warnings_in_group() -> str:
+    return "✅ Nobody has any warnings in this group."
 
 
 def warning_limit(who: str, limit: int) -> str:
@@ -499,6 +584,73 @@ def drive_unavailable() -> str:
     )
 
 
+def _files(count: int) -> str:
+    return f"{count} file{'s' if count != 1 else ''}"
+
+
+def materials_sending(count: int, available: int, book_code: str) -> str:
+    """Said just before a batch of files: how many go out now, out of how many are left."""
+    return (
+        f"⏳ Sending {count} of {available} file(s) for *{book_code}*\n"
+        "Please wait..."
+    )
+
+
+def materials_progress(book_code: str, sent_now: int, left: int) -> str:
+    """Said after a batch when more files are waiting (the More / Stop buttons go under it)."""
+    return (
+        f"✅ *{book_code}* · {_files(sent_now)} · {left} left\n\n"
+        "👇 Tap the button or type *!more* (or *!stop*)"
+    )
+
+
+def more_button(count: int) -> str:
+    return f"More {count} File{'s' if count != 1 else ''}"
+
+
+STOP_BUTTON = "Stop"
+
+
+def materials_stopped(sent: int, left: int) -> str:
+    return (
+        f"🛑 *Stopped.* {_files(sent)} shared, {_files(left)} not sent.\n"
+        "Send the command again whenever you need them."
+    )
+
+
+def materials_done(who: str | None, book_code: str, label: str, count: int) -> str:
+    """The closing message once every file has been shared, tagging who asked for them."""
+    tag = f"@{who}" if who else "Student"
+    return _sign(
+        "┏━━━━━━━━━━━━━━━━━━━━┓\n"
+        "       ✅ *FILES SHARED*\n"
+        "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
+        f"👤 *Requested by:* {tag}\n"
+        f"📚 *Course:* {book_code} · {label}\n"
+        f"📁 *Files shared:* {count}\n\n"
+        "Your requested files have been shared successfully. "
+        "Good luck with your studies! 🎓"
+    )
+
+
+def batch_expired() -> str:
+    return (
+        "⌛ *That file list has expired.*\n"
+        "Please send the command again (for example *!midterm MTH202*)."
+    )
+
+
+def batch_not_yours() -> str:
+    return (
+        "🔒 These buttons belong to the person who asked for the files.\n"
+        "Send your own command to get files."
+    )
+
+
+def batch_busy() -> str:
+    return "⏳ I'm still sending the files. Please wait a moment."
+
+
 def materials_more(hidden: int) -> str:
     return (
         f"📂 … and {hidden} more file{'s' if hidden != 1 else ''}. "
@@ -514,7 +666,6 @@ def library_sending(title: str) -> str:
     """
     return _sign(
         "📚 *Fetched from AK's Library*\n\n"
-        "🎓 Your study material is ready!"
     )
 
 
@@ -598,8 +749,15 @@ def ask_still_reading(count: int) -> str:
     )
 
 
-# --- sticker auto-kick -----------------------------------------------------------------
-def autokick_done(who: str, limit: int) -> str:
+# --- auto-kick (stickers and group status) --------------------------------------------
+AUTOKICK_REASON = {
+    "sticker": "sending stickers or GIFs",
+    "groupstatus": "posting group status",
+    "warn": "breaking the group rules",
+}
+
+
+def autokick_done(who: str, limit: int, kind: str = "sticker") -> str:
     return (
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       🚨 *MEMBER REMOVED*\n"
@@ -607,19 +765,21 @@ def autokick_done(who: str, limit: int) -> str:
         f"👤 *Member:* @{who}\n"
         f"⚠️ *Warnings:* {limit}/{limit}\n"
         f"🚫 @{who} has been removed from the group after {limit} warnings "
-        "for sending stickers or GIFs.\n\n"
+        f"for {AUTOKICK_REASON[kind]}.\n\n"
         "🛡️ Please follow the group rules."
     )
 
 
-def autokick_failed(who: str, limit: int, admins: list[str]) -> str:
+def autokick_failed(
+    who: str, limit: int, admins: list[str], kind: str = "sticker"
+) -> str:
     tags = " ".join(f"@{a}" for a in admins)
     return (
         "┏━━━━━━━━━━━━━━━━━━━━┓\n"
         "       ⚠️ *REMOVAL FAILED*\n"
         "┗━━━━━━━━━━━━━━━━━━━━┛\n\n"
         f"👤 *Member:* @{who}\n"
-        f"⚠️ *Warnings:* {limit}/{limit} for stickers or GIFs\n"
+        f"⚠️ *Warnings:* {limit}/{limit} for {AUTOKICK_REASON[kind]}\n"
         "❌ I could not remove them.\n\n"
         f"👮 *Group Admins:* {tags}\n"
         "🛠️ *Required Action:* Please remove them by hand.\n\n"

@@ -35,10 +35,10 @@ def main() -> int:
             print(f"  {CATEGORY_LABELS[category]}: folder '{name}'")
         print()
         for category in folders:
-            files = client.list_pdfs(category)
-            print(f"{CATEGORY_LABELS[category]}: {len(files)} PDF(s)")
+            files = client.list_files(category)  # the whole folder tree, any format
+            print(f"{CATEGORY_LABELS[category]}: {len(files)} file(s), including sub-folders")
             for file in files[:15]:
-                print(f"    {file.name}")
+                print("    " + "/".join((*file.folders, file.name)))
             if len(files) > 15:
                 print(f"    ... and {len(files) - 15} more")
     except DriveError as err:
