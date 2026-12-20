@@ -13,7 +13,14 @@ from backend.services.drive_library import DriveLibrary
 from backend.whatsapp.adapter import AdapterError, Button
 from backend.whatsapp.group_handler import safe_filename
 from tests.fake_drive import FakeDrive
-from tests.helpers import GROUP, STUDENT2_LID, STUDENT2_PN, STUDENT_LID, Stack, group_info
+from tests.helpers import (
+    GROUP,
+    STUDENT2_LID,
+    STUDENT2_PN,
+    STUDENT_LID,
+    Stack,
+    group_info,
+)
 
 GROUP_B = "120363000000000002@g.us"
 

@@ -38,8 +38,8 @@ def course_tree(drive, category):
     """A realistic category folder: ACC311 files at several depths, plus look-alikes that
     must NOT be returned for ACC311."""
     k = KEYS[category]
-    body = lambda label: f"{k}-{label}".encode()  # a different content for every file
-
+    def body(label):
+        return f"{k}-{label}".encode()  # a different content for every file
     # directly inside the category folder
     drive.add(category, f"{k}direct0000001", "ACC311 - Direct.pdf", body("direct"))
     drive.add(category, f"{k}otherCourse001", "ACC312 - Other course.pdf", body("312"))
