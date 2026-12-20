@@ -11,7 +11,7 @@ warnings are left unsigned on purpose so busy groups are not flooded with footer
 SIGNATURE = "> Powered by Akasha ⚡"
 
 # ==============================================================
-#         Daily reminders (!dailyreminder)
+#         Daily reminders (!dailyreminder) 
 # ==============================================================
 # Every group that switches !dailyreminder on gets one of these at 23:00 (night) and
 # one at 07:00 (morning), picked from a shuffled deck (see services/reminder_service.py).
