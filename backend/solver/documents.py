@@ -5,6 +5,7 @@ import textwrap
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from backend.solver.checks import BLANK, blank_identity
 from backend.solver.engine import Solution
 
 Block = tuple[str, object]  # ("h1"|"h2"|"h3"|"p"|"bullet"|"number"|"code"|"table", value)
@@ -54,28 +55,39 @@ def parse_markdown(text: str) -> list[Block]:
     return blocks
 
 
-def build_blocks(solution: Solution, kind: str, course: str | None) -> list[Block]:
-    title = f"{course + ' ' if course else ''}{kind} Solution"
-    blocks: list[Block] = [("h1", title), ("p", f"Course code: {course or 'not stated'}")]
-    if solution.failed:
-        blocks.append(("p", f"INCOMPLETE: {solution.failed} of {len(solution.items)} question(s) were NOT solved."))
+def build_blocks(solution: Solution, kind: str, course: str | None, fields: list[str] | None = None) -> list[Block]:
+    """What goes into the submitted document: no notes about the program or the AI."""
+    blocks: list[Block] = [("h1", f"{course + ' ' if course else ''}{kind} Solution")]
+    if course:
+        blocks.append(("p", f"Course code: {course}"))
+    blocks += [("p", f"{label}: {BLANK}") for label in fields or []]
     for number, item in enumerate(solution.items, start=1):
-        heading = f"Question {number}" if len(solution.items) > 1 else "Question"
-        blocks.append(("h2", heading))
-        blocks += [("p", CONTROL_RE.sub("", l.strip())) for l in item.question.splitlines() if l.strip()]
+        blocks.append(("h2", f"Question {number}" if len(solution.items) > 1 else "Question"))
+        lines = blank_identity(CONTROL_RE.sub("", item.question)).splitlines()
+        blocks += [("p", line.strip()) for line in lines if line.strip()]
         blocks.append(("h2", "Solution"))
         if item.error:
-            blocks.append(("p", f"NOT SOLVED. {item.error}"))
+            blocks.append(("p", "NOT SOLVED"))
         else:
-            blocks += parse_markdown(item.answer)
-            if item.warning:
-                blocks.append(("p", item.warning))
-    blocks.append(("h2", "References"))
+            blocks += parse_markdown(blank_identity(item.answer))
     if solution.references:
+        blocks.append(("h2", "References"))
         blocks += [("bullet", r) for r in solution.references]
-    else:
-        blocks.append(("p", "No course handout was found for this task; answers are from general academic knowledge. Please verify them."))
     return blocks
+
+
+def write_txt(blocks: list[Block], path: Path) -> None:
+    lines = []
+    for kind, value in blocks:
+        if kind == "table":
+            lines += [" | ".join(row) for row in value]
+        elif kind == "bullet":
+            lines.append(f"- {value}")
+        elif kind.startswith("h"):
+            lines += ["", value]
+        else:
+            lines.append(value)
+    path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
 
 
 def needs_urdu(blocks: list[Block]) -> bool:
@@ -90,6 +102,8 @@ def write_docx(blocks: list[Block], path: Path) -> None:
     from docx.shared import Pt
 
     document = Document()
+    document.core_properties.author = ""
+    document.core_properties.comments = ""
     for kind, value in blocks:
         if kind in ("h1", "h2", "h3"):
             document.add_heading(value, level=int(kind[1]) - 1)
@@ -147,7 +161,7 @@ def write_pdf(blocks: list[Block], path: Path) -> None:
         "bullet": ParagraphStyle("b", parent=body, leftIndent=16, bulletIndent=4, spaceAfter=3),
     }
     code_style = ParagraphStyle("c", fontName=code_font, fontSize=8.5, leading=11, spaceAfter=8)
-    document = SimpleDocTemplate(str(path), pagesize=A4)
+    document = SimpleDocTemplate(str(path), pagesize=A4, author="", title="Solution")
     story = []
     for kind, value in blocks:
         if kind == "code":

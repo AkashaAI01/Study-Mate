@@ -3,6 +3,10 @@
 import io
 
 
+CODE_EXTENSIONS = {"cpp", "cc", "c", "h", "hpp", "java", "py", "js", "html", "css", "sql", "asm", "cs"}
+TEXT_EXTENSIONS = CODE_EXTENSIONS | {"txt", "md", "csv", "json"}
+
+
 class ReadError(Exception):
     """The message is safe to show in the group."""
 
@@ -13,12 +17,12 @@ def kind_of(data: bytes, filename: str, mimetype: str) -> str:
         return "pdf"
     if data[:2] == b"PK" and (name.endswith(".docx") or "wordprocessingml" in mimetype):
         return "docx"
-    if name.endswith(".txt") or mimetype.startswith("text/plain"):
+    if name.rsplit(".", 1)[-1] in TEXT_EXTENSIONS or mimetype.startswith("text/"):
         return "txt"
-    raise ReadError("Sirf PDF, DOCX aur TXT file parh sakta hoon (purani .doc nahi).")
+    raise ReadError("Sirf PDF, DOCX, TXT, code files aur in ki ZIP parh sakta hoon (purani .doc / .rar nahi).")
 
 
-def read_text(data: bytes, filename: str, mimetype: str = "", max_pages: int = 300) -> str:
+def read_text(data: bytes, filename: str, mimetype: str = "", max_pages: int = 300, min_chars: int = 20) -> str:
     kind = kind_of(data, filename, mimetype)
     try:
         if kind == "pdf":
@@ -32,7 +36,7 @@ def read_text(data: bytes, filename: str, mimetype: str = "", max_pages: int = 3
         raise
     except Exception as err:
         raise ReadError("File khul nahi saki. Shayad kharab ya password wali hai.") from err
-    if len(text.strip()) < 20:
+    if len(text.strip()) < min_chars:
         raise ReadError("File mein parhne layak text nahi mila (scan/photo wali PDF abhi nahi parh sakta).")
     return text.strip()
 

@@ -32,7 +32,13 @@ def split_questions(text: str) -> tuple[str, list[str]]:
         carry = ""
     if carry:
         merged.append(carry)
-    return preamble, merged
+    # The same number twice (a marks list, then the question) is one question.
+    numbered: dict[str, str] = {}
+    for block in merged:
+        head = QUESTION_RE.match(block)
+        key = re.sub(r"\D", "", head.group(0)) if head else block
+        numbered[key] = f"{numbered[key]}\n{block}" if key in numbered else block
+    return preamble, list(numbered.values())
 
 
 def split_long(text: str, size: int) -> list[str]:
