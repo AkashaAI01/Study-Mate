@@ -42,6 +42,8 @@ from backend.services.drive_knowledge import DriveKnowledge, IndexReport
 from backend.services.drive_library import DriveLibrary, collect_files
 from backend.services.material_service import MaterialInfo
 from backend.services.personalized import is_personal_instruction
+from backend.solver.service import KINDS as SOLVE_KINDS
+from backend.solver.service import SolveService
 from backend.whatsapp.adapter import AdapterError, Button, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent, jid_user
 
@@ -199,7 +201,9 @@ class GroupHandler:
         recent: RecentMessageIds | None = None,
         drive: DriveLibrary | None = None,
         knowledge: DriveKnowledge | None = None,
+        solver: SolveService | None = None,
     ):
+        self._solver = solver  # !solve; None = not available
         self._adapter = adapter
         self._settings = settings
         self._limiter = limiter  # replies to ordinary members
@@ -356,6 +360,13 @@ class GroupHandler:
                     event, sender_key=member, role=speaker.role, session=session
                 )
 
+            if (
+                setting.bot_enabled
+                and self._solver is not None
+                and event.message_type == "document"
+            ):
+                self._solver.note_document(event)  # so !solve can find the latest file
+
             if command and command.name == "ak":
                 # only a real on / off request gets an emoji ("!ak" alone does nothing)
                 acted = bool(command.args) and command.args[0] in ON_WORDS | OFF_WORDS
@@ -385,6 +396,7 @@ class GroupHandler:
                     "open": self._open_close,
                     "close": self._open_close,
                     "ask": self._ask,
+                    "solve": self._solve,
                     "chat": self._chat_switch,
                     "grouptimer": self._grouptimer,
                     "dailyreminder": self._dailyreminder,
@@ -1007,6 +1019,30 @@ class GroupHandler:
             )
         if outcome != "ok":
             self._refuse_ack(event, replies.tagall_failed())
+
+    # -- GDB and assignment solver ------------------------------------------------
+    def _solve(
+        self, event: IncomingEvent, command: Command, session: Session
+    ) -> Deferred:
+        if not self._may_manage(event):
+            self._refuse(event, replies.ONLY_ADMINS)
+            return None
+        rest = rest_of_command(event.text or "")
+        words = rest.split(maxsplit=1)
+        kind = words[0].lower() if words else ""
+        if self._solver is None or kind not in SOLVE_KINDS:
+            self._refuse_ack(event, replies.solve_usage())
+            return None
+        typed = words[1].strip() if len(words) > 1 else ""
+        _OUTCOME.set("later")  # the solver reacts by itself: ⏳, then ✅ or ❌
+
+        def begin() -> None:
+            refusal = self._solver.start(event, kind, typed)
+            if refusal:
+                self._react(event, REACT_REFUSED)
+                self._say(event, refusal, notice=True)
+
+        return begin
 
     # -- questions ----------------------------------------------------------------
     def _ask(

@@ -74,6 +74,19 @@ export function extractButtonReply(content) {
 }
 
 const MAX_QUOTED_TEXT = 500;
+const MAX_TASK_TEXT = 20000; // a GDB written as a message, when an admin replies with !solve
+
+function documentName(content) {
+  const name = content?.documentMessage?.fileName ?? content?.documentMessage?.title;
+  return name ? String(name).slice(0, 200) : null;
+}
+
+function quotedTask(text, context) {
+  if (!/^\s*!\s*solve\b/i.test(text ?? "") || !context?.quotedMessage) return {};
+  const quoted = normalizeMessageContent(context.quotedMessage);
+  const full = quoted ? extractText(quoted) : null;
+  return full ? { quoted_full_text: String(full).slice(0, MAX_TASK_TEXT) } : {};
+}
 
 /** What the replied-to message was: its ID, its kind and a short piece of its text. */
 function describeQuote(context) {
@@ -84,6 +97,7 @@ function describeQuote(context) {
     quoted_message_id: context.stanzaId ?? null,
     quoted_type: quoted ? detectMessageType(quoted) : null,
     quoted_text: text ? String(text).slice(0, MAX_QUOTED_TEXT) : null,
+    ...(quoted?.documentMessage ? { quoted_filename: documentName(quoted) } : {}),
   };
 }
 
@@ -154,6 +168,8 @@ export function normalizeMessage(msg) {
     ...describeQuote(context),
     sender_name: msg.pushName ? String(msg.pushName).slice(0, 100) : null,
     ...describeMedia(content),
+    ...(content.documentMessage ? { media_filename: documentName(content) } : {}),
+    ...quotedTask(text, context),
     timestamp: toSeconds(msg.messageTimestamp),
   };
 }

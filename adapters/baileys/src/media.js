@@ -1,14 +1,14 @@
 import { normalizeMessageContent } from "@whiskeysockets/baileys";
 
 /**
- * A small, short-lived memory of RECENT image, sticker and voice-note messages.
+ * A small, short-lived memory of RECENT image, sticker, voice-note and document messages.
  * Nothing is downloaded when a message arrives: the backend decides later (after
  * checking who is asking) and then asks for the one file it needs. After the
  * adapter restarts, older media can no longer be fetched.
  */
 export const MAX_REMEMBERED = 100;
-export const REMEMBER_MS = 15 * 60 * 1000;
-const KINDS = ["imageMessage", "stickerMessage", "audioMessage"];
+export const REMEMBER_MS = 60 * 60 * 1000;
+const KINDS = ["imageMessage", "stickerMessage", "audioMessage", "documentMessage"];
 
 export function mediaPart(message) {
   const content = normalizeMessageContent(message);

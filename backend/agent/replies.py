@@ -573,6 +573,8 @@ def help_text(name: str) -> str:
         "• *!finalterm files <book code>* — final term files\n"
         "• *!assignments <book code>* — assignments\n"
         "• *!ask <book code> <question>* — ask from the library notes (e.g. !ask CS301 what is a pointer?)\n\n"
+        "   📝 *Solver (admins)*\n"
+        "• *!solve gdb* / *!solve assignment* — reply to the PDF, DOCX, TXT or message with it\n\n"
         "   🛡️ *Group admins*\n"
         "• *!sticker on / off* — delete stickers and GIFs, warn the sender, and remove them after 5 warnings\n"
         "• *!groupstatus on / off* — delete group status posts, warn the sender, and remove them after 2 warnings\n"
@@ -591,6 +593,13 @@ def help_text(name: str) -> str:
         "• *!ask on / off* — switch question answering on or off\n"
         "• *!chat on / off / status* — switch AI Chat on or off, or check it (owner and admins can chat with me)\n\n"
         f"{MISTAKES_NOTE}"
+    )
+
+
+def solve_usage() -> str:
+    return (
+        "ℹ️ Usage: *!solve gdb* ya *!solve assignment* — task wali file/message par "
+        "reply karein. Course code bhi likh sakte hain: !solve assignment CS101"
     )
 
 

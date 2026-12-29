@@ -22,6 +22,8 @@ from backend.services.ai_assistant import AIAssistant
 from backend.services.conversation_memory import ConversationMemory
 from backend.services.drive_knowledge import DriveKnowledge
 from backend.services.drive_library import DriveLibrary
+from backend.solver.engine import Solver
+from backend.solver.service import SolveService
 from backend.whatsapp.baileys_adapter import BaileysAdapter
 from backend.whatsapp.events import IncomingEvent
 from backend.whatsapp.message_router import MessageRouter, build_router
@@ -141,6 +143,27 @@ def _create_message_router() -> MessageRouter:
             max_bytes=settings.max_pdf_mb * 1024 * 1024,
             max_pages=settings.max_pdf_pages,
         )
+    solve_llm = GroqGateway(
+        api_key=settings.groq_api_key.get_secret_value(),
+        model=settings.solve_model,
+        base_url=settings.groq_base_url,
+        timeout=settings.solve_timeout_seconds,
+        max_retries=5,
+        max_backoff=65,
+        reasoning_effort="medium",
+    )
+    solver = SolveService(
+        adapter,
+        settings,
+        Solver(
+            solve_llm,
+            settings.agent_name,
+            max_tokens=settings.solve_max_tokens,
+            tokens_per_minute=settings.solve_tokens_per_minute,
+        ),
+        qa=qa,
+        knowledge=knowledge,
+    )
     return build_router(
         adapter,
         settings,
@@ -150,6 +173,7 @@ def _create_message_router() -> MessageRouter:
         drive=drive,
         knowledge=knowledge,
         admins=admins,
+        solver=solver,
     )
 
 

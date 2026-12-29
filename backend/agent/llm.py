@@ -21,6 +21,7 @@ class LLMResult:
     text: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
+    finish_reason: str | None = None  # "length" means the answer was cut off
 
 
 class LLM(Protocol):
@@ -44,7 +45,11 @@ class GroqGateway:
         timeout: float = 25,
         max_retries: int = 2,
         sleep: Callable[[float], None] = time.sleep,
+        max_backoff: float = MAX_BACKOFF_SECONDS,
+        reasoning_effort: str = "low",
     ):
+        self._max_backoff = max_backoff
+        self._reasoning_effort = reasoning_effort
         self._api_key = api_key
         self._model = model
         self._url = base_url.rstrip("/") + "/chat/completions"
@@ -68,9 +73,8 @@ class GroqGateway:
             "max_completion_tokens": max_tokens,
         }
         if self._model.startswith("openai/gpt-oss"):
-            body["reasoning_effort"] = (
-                "low"  # fewer hidden thinking tokens, faster and cheaper
-            )
+            # "low" = fewer hidden thinking tokens, faster and cheaper
+            body["reasoning_effort"] = self._reasoning_effort
         headers = {"Authorization": f"Bearer {self._api_key}"}
 
         last_problem = "unknown problem"
@@ -104,7 +108,7 @@ class GroqGateway:
             delay = float(retry_after) if retry_after else 0.5 * 2**attempt
         except ValueError:
             delay = 0.5 * 2**attempt
-        self._sleep(min(delay, MAX_BACKOFF_SECONDS))
+        self._sleep(min(delay, self._max_backoff))
 
     @staticmethod
     def _api_message(response: httpx.Response) -> str:
@@ -116,7 +120,8 @@ class GroqGateway:
     def _parse(self, response: httpx.Response, seconds: float) -> LLMResult:
         try:
             data = response.json()
-            text = (data["choices"][0]["message"]["content"] or "").strip()
+            choice = data["choices"][0]
+            text = (choice["message"]["content"] or "").strip()
         except (ValueError, KeyError, IndexError, TypeError) as err:
             raise LLMError("Groq sent an answer in an unexpected shape") from err
         if not text:
@@ -130,5 +135,8 @@ class GroqGateway:
             seconds,
         )
         return LLMResult(
-            text, usage.get("prompt_tokens"), usage.get("completion_tokens")
+            text,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+            choice.get("finish_reason"),
         )

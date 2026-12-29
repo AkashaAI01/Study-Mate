@@ -66,6 +66,13 @@ class Settings(BaseSettings):
     max_audio_mb: int = 20
     max_audio_seconds: int = 300
 
+    # !solve gdb / !solve assignment. The defaults fit Groq's free limit of 8K tokens a
+    # minute for this model; raise them if your plan allows more.
+    solve_model: str = "openai/gpt-oss-120b"
+    solve_max_tokens: int = 4500  # most tokens for one answer part
+    solve_tokens_per_minute: int = 8000
+    solve_timeout_seconds: int = 180
+
     model_config = SettingsConfigDict(env_file=".env")
 
 

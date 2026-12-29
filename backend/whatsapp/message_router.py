@@ -13,6 +13,7 @@ from backend.core.rate_limit import SlidingWindowLimiter
 from backend.services.ai_assistant import AIAssistant
 from backend.services.drive_knowledge import DriveKnowledge
 from backend.services.drive_library import DriveLibrary
+from backend.solver.service import SolveService
 from backend.whatsapp.adapter import AdapterError, WhatsAppAdapter
 from backend.whatsapp.events import IncomingEvent, jid_user
 from backend.whatsapp.group_handler import GroupHandler, parse_command
@@ -129,6 +130,7 @@ def build_router(
     drive: DriveLibrary | None = None,
     knowledge: DriveKnowledge | None = None,
     admins: AdminChecker | None = None,
+    solver: SolveService | None = None,
 ) -> MessageRouter:
     """Wire the router together. The webhook and the tests both use this."""
     limiter = SlidingWindowLimiter(MAX_REPLIES_PER_CHAT_PER_MINUTE, window_seconds=60)
@@ -147,5 +149,6 @@ def build_router(
         assistant,
         drive=drive,
         knowledge=knowledge,
+        solver=solver,
     )
     return MessageRouter(adapter, settings, limiter, groups, assistant)

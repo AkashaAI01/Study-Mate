@@ -9,16 +9,16 @@ function mediaMsg(id, kind = "imageMessage", chat = CHAT) {
   return { key: { remoteJid: chat, id, fromMe: false }, message: { [kind]: { mimetype: "x/y", fileLength: 10 } } };
 }
 
-test("only images, stickers and voice notes are remembered", () => {
+test("only images, stickers, voice notes and documents are remembered", () => {
   const store = createMediaStore();
   assert.equal(store.remember(mediaMsg("A", "imageMessage")), true);
   assert.equal(store.remember(mediaMsg("B", "stickerMessage")), true);
   assert.equal(store.remember(mediaMsg("C", "audioMessage")), true);
   assert.equal(store.remember(mediaMsg("D", "videoMessage")), false);
-  assert.equal(store.remember(mediaMsg("E", "documentMessage")), false);
+  assert.equal(store.remember(mediaMsg("E", "documentMessage")), true);
   assert.equal(store.remember({ key: { remoteJid: CHAT, id: "F" }, message: { conversation: "hello" } }), false);
   assert.equal(store.remember({ key: {}, message: { imageMessage: {} } }), false);
-  assert.equal(store.size(), 3);
+  assert.equal(store.size(), 4);
 });
 
 test("a remembered message is found only in its own chat", () => {

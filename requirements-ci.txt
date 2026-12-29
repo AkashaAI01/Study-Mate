@@ -10,3 +10,5 @@ chromadb
 pymupdf
 sqlalchemy
 Pillow
+python-docx
+reportlab

@@ -22,6 +22,9 @@ class IncomingEvent(BaseModel):
     quoted_message_id: str | None = None
     quoted_text: str | None = Field(default=None, max_length=2000)
     quoted_type: str | None = None
+    quoted_filename: str | None = Field(default=None, max_length=300)
+    quoted_full_text: str | None = Field(default=None, max_length=20000)  # only for !solve
+    media_filename: str | None = Field(default=None, max_length=300)
     sender_name: str | None = Field(default=None, max_length=200)  # WhatsApp profile name
     media_mimetype: str | None = None
     media_size: int | None = None  # bytes, as reported by WhatsApp
