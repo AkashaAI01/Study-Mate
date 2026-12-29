@@ -91,7 +91,7 @@ class SolveService:
         """Queue the job. Returns a refusal text, or None if it was accepted."""
         source = self.find_source(event, typed)
         if source is None:
-            return ("📎 Task nahi mila. ZIP/PDF/DOCX/TXT ya GDB wale message par reply kar ke "
+            return ("📎 Task nahi mila. PDF/DOC/DOCX/TXT/ZIP/RAR ya GDB wale message par reply kar ke "
                     f"*!solve {kind}* likhein.")
         fingerprint = source.message_id or hashlib.sha1(source.text.encode()).hexdigest()
         key = (event.chat_id, f"{kind}:{fingerprint}")
@@ -144,7 +144,7 @@ class SolveService:
         course = find_course_code(typed, source.filename, bundle.main_name, text)
         preamble, questions = self._solver.plan(text)
         minutes = 2 * self._solver.estimate_minutes(preamble, questions) + 1  # solve + review
-        found = f" ZIP mein question file: {bundle.main_name}; {len(bundle.supporting)} supporting file(s)." \
+        found = f" Archive mein question file: {bundle.main_name}; {len(bundle.supporting)} supporting file(s)." \
             if bundle.supporting or bundle.unread else ""
         self._say(event, f"📝 {course or 'Course code nahi mila'}: {len(questions)} question block(s).{found} "
                          f"Andazan {minutes}-{minutes * 2} minute lagenge.")

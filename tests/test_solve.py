@@ -3,8 +3,11 @@
 import io
 import json
 import stat
+import struct
 import tempfile
 import zipfile
+import zlib
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -263,3 +266,39 @@ def test_only_admins_and_the_owner_can_solve(who):
     send = {"student": stack.send, "admin": stack.as_admin, "owner": stack.as_owner}[who]
     send("!solve assignment")
     assert bool(started) is (who != "student")
+
+
+def make_rar(files: dict) -> bytes:
+    """A tiny uncompressed RAR, so the test needs no RAR program."""
+
+    def block(kind: int, flags: int, body: bytes) -> bytes:
+        head = struct.pack("<BHH", kind, flags, 7 + len(body)) + body
+        return struct.pack("<H", zlib.crc32(head) & 0xFFFF) + head
+
+    data = b"Rar!\x1a\x07\x00" + block(0x73, 0, bytes(6))
+    for name, text in files.items():
+        raw, encoded = text.encode(), name.encode()
+        body = struct.pack(
+            "<IIBIIBBHI", len(raw), len(raw), 2, zlib.crc32(raw), 0x58210000, 20, 0x30, len(encoded), 0x20
+        )
+        data += block(0x74, 0x8000, body + encoded) + raw
+    return data
+
+
+def test_rar_reads_the_assignment_and_supporting_files():
+    pytest.importorskip("rarfile")
+    bundle = load(make_rar({"assignment.txt": TASK, "helper.cpp": "int helper();"}), "a.rar")
+    assert bundle.main_name == "assignment.txt" and "Question No. 2" in bundle.main_text
+    assert [n for n, _ in bundle.supporting] == ["helper.cpp"]
+
+
+def test_unsafe_rar_paths_are_rejected():
+    pytest.importorskip("rarfile")
+    with pytest.raises(ReadError):
+        load(make_rar({"../evil.txt": TASK}), "a.rar")
+
+
+def test_an_old_word_doc_is_read():
+    data = (Path(__file__).parent / "fixtures" / "sample_assignment.doc").read_bytes()
+    text = load(data, "a.doc").main_text
+    assert "CS201 Assignment" in text and "Question No. 2" in text and "Cell B2" in text

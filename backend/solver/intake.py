@@ -1,6 +1,6 @@
-"""Turn an upload (one file or a ZIP) into the question file plus its supporting files.
+"""Turn an upload (one file, a ZIP or a RAR) into the question file plus its supporting files.
 
-ZIP members are only ever read into memory: nothing is extracted to disk or executed."""
+Archive members are only ever read into memory: nothing is extracted to disk or executed."""
 
 import hashlib
 import io
@@ -8,7 +8,7 @@ import re
 import stat
 import zipfile
 from dataclasses import dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from backend.solver.reader import CODE_EXTENSIONS, TEXT_EXTENSIONS, ReadError, read_text
 
@@ -16,8 +16,13 @@ MAX_FILES = 60
 MAX_TOTAL_BYTES = 40 * 1024 * 1024
 MAX_FILE_BYTES = 20 * 1024 * 1024
 MAX_RATIO = 100
-READABLE = {"pdf", "docx"} | TEXT_EXTENSIONS
-QUESTION_TYPES = {"pdf", "docx", "txt", "md"}
+READABLE = {"pdf", "doc", "docx"} | TEXT_EXTENSIONS
+QUESTION_TYPES = {"pdf", "doc", "docx", "txt", "md"}
+# Where WinRAR and 7-Zip install on Windows; they are usually not on PATH.
+WINDOWS_TOOLS = {
+    "UNRAR_TOOL": r"C:\Program Files\WinRAR\UnRAR.exe",
+    "SEVENZIP_TOOL": r"C:\Program Files\7-Zip\7z.exe",
+}
 SIGNALS = (r"\bassignment\b|\bgdb\b", r"\bmarks\b", r"\bquestion|\btask\b|\bQ\.?\s*\d",
            r"\bsubmi|\bupload", r"due date|deadline|last date")
 
@@ -38,30 +43,57 @@ def _extension(name: str) -> str:
 
 
 def is_zip(data: bytes, filename: str) -> bool:
-    return data[:2] == b"PK" and not filename.lower().endswith(".docx") and (
+    return data[:2] == b"PK" and not filename.lower().endswith((".docx", ".doc")) and (
         filename.lower().endswith(".zip") or b"word/document.xml" not in data)
 
 
-def safe_members(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+def is_rar(data: bytes) -> bool:
+    return data[:6] == b"Rar!\x1a\x07"
+
+
+def _is_link(info) -> bool:
+    if hasattr(info, "is_symlink"):  # RAR
+        return info.is_symlink() or bool(getattr(info, "file_redir", None))
+    return stat.S_ISLNK(info.external_attr >> 16)
+
+
+def _is_locked(info) -> bool:
+    if hasattr(info, "needs_password"):  # RAR
+        return info.needs_password()
+    return bool(info.flag_bits & 1)
+
+
+def _rarfile():
+    try:
+        import rarfile
+    except ImportError as err:
+        raise ReadError("RAR parhne ke liye server par 'pip install rarfile' zaroori hai.") from err
+    for setting, location in WINDOWS_TOOLS.items():
+        if Path(location).is_file():
+            setattr(rarfile, setting, location)
+    return rarfile
+
+
+def safe_members(archive) -> list:
     members, total = [], 0
     for info in archive.infolist():
         name = info.filename.replace("\\", "/")
         if name.startswith("/") or ".." in name.split("/") or re.match(r"[A-Za-z]:", name) or "\x00" in name:
-            raise ReadError("ZIP mein khatarnak file path hai, is liye ZIP reject kar di.")
-        if stat.S_ISLNK(info.external_attr >> 16):
-            raise ReadError("ZIP mein symlink hai, is liye ZIP reject kar di.")
+            raise ReadError("Archive mein khatarnak file path hai, is liye archive reject kar di.")
+        if _is_link(info):
+            raise ReadError("Archive mein symlink hai, is liye archive reject kar di.")
         if info.is_dir() or name.startswith("__MACOSX/") or PurePosixPath(name).name in (".DS_Store", "Thumbs.db"):
             continue
-        if info.flag_bits & 1:
-            raise ReadError("ZIP par password laga hai.")
+        if _is_locked(info):
+            raise ReadError("Archive par password laga hai.")
         if info.file_size > MAX_FILE_BYTES:
-            raise ReadError("ZIP ke andar ek file bohot bari hai.")
+            raise ReadError("Archive ke andar ek file bohot bari hai.")
         if info.file_size > 1_000_000 and info.file_size > MAX_RATIO * max(1, info.compress_size):
-            raise ReadError("ZIP ka compression ratio mashkook hai, is liye reject kar di.")
+            raise ReadError("Archive ka compression ratio mashkook hai, is liye reject kar di.")
         total += info.file_size
         members.append(info)
     if len(members) > MAX_FILES or total > MAX_TOTAL_BYTES:
-        raise ReadError(f"ZIP bohot bari hai (max {MAX_FILES} files, {MAX_TOTAL_BYTES // 1024 // 1024} MB).")
+        raise ReadError(f"Archive bohot bari hai (max {MAX_FILES} files, {MAX_TOTAL_BYTES // 1024 // 1024} MB).")
     return members
 
 
@@ -93,37 +125,55 @@ def choose_main(files: dict[str, str], wanted: str = "") -> str:
 
 
 def load(data: bytes, filename: str, mimetype: str = "", wanted: str = "", max_pages: int = 300) -> Bundle:
-    if not is_zip(data, filename):
+    if is_rar(data):
+        rarfile = _rarfile()
+        try:
+            with rarfile.RarFile(io.BytesIO(data)) as archive:
+                if archive.needs_password():
+                    raise ReadError("RAR par password laga hai.")
+                files, unread = _read_members(archive, max_pages)
+        except rarfile.RarCannotExec as err:
+            raise ReadError("RAR kholne wala program nahi mila. Server par 7-Zip ya WinRAR install karein.") from err
+        except rarfile.Error as err:
+            raise ReadError("RAR kharab hai ya khul nahi rahi.") from err
+    elif is_zip(data, filename):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                files, unread = _read_members(archive, max_pages)
+        except zipfile.BadZipFile as err:
+            raise ReadError("ZIP kharab hai, khul nahi rahi.") from err
+    else:
         return Bundle(filename, read_text(data, filename, mimetype, max_pages))
+    if not files:
+        raise ReadError("Archive mein parhne layak koi file nahi mili.")
+    main = choose_main(files, wanted)
+    return Bundle(main, files.pop(main), sorted(files.items()), unread)
+
+
+def _read_members(archive, max_pages: int) -> tuple[dict[str, str], list[str]]:
+    """ZIP and RAR alike: the same safety checks, and everything stays in memory."""
     files: dict[str, str] = {}
     unread: list[str] = []
     seen: set[str] = set()
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for info in safe_members(archive):
-                name = info.filename.replace("\\", "/")
-                if _extension(name) not in READABLE:
-                    unread.append(name)
-                    continue
-                with archive.open(info) as member:
-                    raw = member.read(MAX_FILE_BYTES + 1)
-                if len(raw) > MAX_FILE_BYTES:
-                    raise ReadError("ZIP ke andar ek file bohot bari hai.")
-                try:
-                    text = read_text(raw, name, "", max_pages, min_chars=1)
-                except ReadError:
-                    unread.append(name)
-                    continue
-                if _extension(name) in CODE_EXTENSIONS:
-                    mark = hashlib.sha256(raw).hexdigest()
-                else:
-                    mark = hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
-                if mark not in seen:  # the same file twice, or as both PDF and TXT
-                    seen.add(mark)
-                    files[name] = text
-    except zipfile.BadZipFile as err:
-        raise ReadError("ZIP kharab hai, khul nahi rahi.") from err
-    if not files:
-        raise ReadError("ZIP mein parhne layak koi file nahi mili.")
-    main = choose_main(files, wanted)
-    return Bundle(main, files.pop(main), sorted(files.items()), unread)
+    for info in safe_members(archive):
+        name = info.filename.replace("\\", "/")
+        if _extension(name) not in READABLE:
+            unread.append(name)
+            continue
+        with archive.open(info) as member:
+            raw = member.read(MAX_FILE_BYTES + 1)
+        if len(raw) > MAX_FILE_BYTES:
+            raise ReadError("Archive ke andar ek file bohot bari hai.")
+        try:
+            text = read_text(raw, name, "", max_pages, min_chars=1)
+        except ReadError:
+            unread.append(name)
+            continue
+        if _extension(name) in CODE_EXTENSIONS:
+            mark = hashlib.sha256(raw).hexdigest()
+        else:
+            mark = hashlib.sha256(" ".join(text.split()).encode()).hexdigest()
+        if mark not in seen:  # the same file twice, or as both PDF and TXT
+            seen.add(mark)
+            files[name] = text
+    return files, unread

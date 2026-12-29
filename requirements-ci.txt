@@ -12,3 +12,4 @@ sqlalchemy
 Pillow
 python-docx
 reportlab
+rarfile

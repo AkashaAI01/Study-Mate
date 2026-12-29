@@ -8,7 +8,7 @@ WORKDIR /app
 
 # Node 22 is required by the Baileys adapter (package.json: >=20.6.0).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl gnupg fonts-dejavu-core \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg fonts-dejavu-core unar \
     && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
     && node --version \

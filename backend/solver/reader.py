@@ -2,6 +2,8 @@
 
 import io
 
+from backend.solver.legacy_doc import MAGIC, doc_text
+
 
 CODE_EXTENSIONS = {"cpp", "cc", "c", "h", "hpp", "java", "py", "js", "html", "css", "sql", "asm", "cs"}
 TEXT_EXTENSIONS = CODE_EXTENSIONS | {"txt", "md", "csv", "json"}
@@ -15,11 +17,14 @@ def kind_of(data: bytes, filename: str, mimetype: str) -> str:
     name, mimetype = filename.lower(), mimetype.lower()
     if data[:5] == b"%PDF-":
         return "pdf"
-    if data[:2] == b"PK" and (name.endswith(".docx") or "wordprocessingml" in mimetype):
+    if data[:8] == MAGIC and (name.endswith(".doc") or "msword" in mimetype):
+        return "doc"
+    # A ".doc" that is really a newer Word file is read as one.
+    if data[:2] == b"PK" and (name.endswith((".docx", ".doc")) or "wordprocessingml" in mimetype):
         return "docx"
     if name.rsplit(".", 1)[-1] in TEXT_EXTENSIONS or mimetype.startswith("text/"):
         return "txt"
-    raise ReadError("Sirf PDF, DOCX, TXT, code files aur in ki ZIP parh sakta hoon (purani .doc / .rar nahi).")
+    raise ReadError("Sirf PDF, DOC, DOCX, TXT, code files aur in ki ZIP / RAR parh sakta hoon.")
 
 
 def read_text(data: bytes, filename: str, mimetype: str = "", max_pages: int = 300, min_chars: int = 20) -> str:
@@ -27,6 +32,8 @@ def read_text(data: bytes, filename: str, mimetype: str = "", max_pages: int = 3
     try:
         if kind == "pdf":
             text = _pdf(data, max_pages)
+        elif kind == "doc":
+            text = doc_text(data)
         elif kind == "docx":
             text = _docx(data)
         else:
