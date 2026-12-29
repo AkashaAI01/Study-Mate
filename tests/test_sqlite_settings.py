@@ -1,9 +1,9 @@
 """SQLite start-up: the journal mode comes from a setting, a lock is retried, and the
 repair script turns a WAL database into one that opens on Azure Files."""
 
+import importlib.util
 import shutil
 import sqlite3
-import sys
 from pathlib import Path
 
 import pytest
@@ -11,8 +11,19 @@ import pytest
 from backend import database
 from backend.database import make_engine
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-import fix_sqlite_wal  # noqa: E402
+
+def _load_script(name: str):
+    """Load scripts/<name>.py by its path. The scripts folder is not a package, so a
+    normal import would be flagged by the editor (and needs a sys.path trick)."""
+    path = Path(__file__).resolve().parents[1] / "scripts" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+fix_sqlite_wal = _load_script("fix_sqlite_wal")
 
 
 def mode_of(path) -> str:
